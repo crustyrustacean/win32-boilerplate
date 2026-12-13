@@ -1,13 +1,10 @@
 // src/bin/main.rs
 //
-// The binary entry point, and nothing more: make the state, hand it to the
-// window, pump until the app quits. Everything else lives in the library.
-//
-// Returning `Result` from `main` makes a setup error print via `Debug` and
-// set a nonzero exit code.
+// The entry point: make the state, hand it to the window, pump until the app
+// quits. Returning `Result` prints a setup error and sets a nonzero exit code.
 
-// A GUI app, not a console app: no terminal window beside it. Release only,
-// so error output still has somewhere to go during development.
+// A GUI app, not a console app: no terminal beside the window. Release only,
+// so errors from `cargo run` still print.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> win32_boilerplate::Result<()> {

@@ -1,17 +1,16 @@
 // src/win/paint.rs
 //
-// WM_PAINT. Win32 painting is on-demand: the OS decides when the window
-// needs redrawing (resize, uncover, an InvalidateRect) and sends WM_PAINT.
-// There is no retained scene, so everything visible is redrawn from state
-// on every call.
+// WM_PAINT. Painting is on-demand and nothing is retained: the OS asks for a
+// redraw (resize, uncover, InvalidateRect) and the whole window is drawn
+// again from state.
 
 use windows::core::Result;
 use windows::Win32::Foundation::{COLORREF, RECT, HWND};
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DrawTextW, EndPaint, FillRect, SetBkMode, SetTextColor,
-    DT_NOPREFIX, DT_SINGLELINE, DRAW_TEXT_FORMAT, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, DrawTextW, EndPaint, FillRect, SetBkMode, SetTextColor, DT_NOPREFIX, DT_SINGLELINE,
+    DRAW_TEXT_FORMAT, PAINTSTRUCT, TRANSPARENT,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use super::wrappers::AutoBrush;
 use crate::app;
@@ -19,25 +18,22 @@ use crate::app;
 const HEADER_HEIGHT: i32 = 60;
 const MARKER_RADIUS: i32 = 12;
 
-// [PAIN] #5: COLORREF is 0x00BBGGRR. The byte order is BGR, and nothing in
-// the API says so.
+// [PAIN] #5: COLORREF is 0x00BBGGRR. Byte order is BGR, and nothing says so.
 const HEADER_COLOR: COLORREF = COLORREF(0x0020A0E8);
 const BODY_COLOR: COLORREF = COLORREF(0x00F0F0F0);
 const MARKER_COLOR: COLORREF = COLORREF(0x0000D7FF);
 const HEADER_TEXT_COLOR: COLORREF = COLORREF(0x00FFFFFF);
 
-/// Everything one frame draws that comes from the app state, copied out of
-/// it. Painting works only from this, so it holds no reference into it.
+/// What one frame draws, copied out of the app state. Painting uses only
+/// this, so it holds no reference into the state.
 #[derive(Clone)]
 pub(super) struct Frame {
-    /// [PAIN] #6: the wide-string API. `w!` covers literals only, so a
-    /// built string is encoded to UTF-16 by hand.
+    // [PAIN] #6: wide strings everywhere. `w!` covers literals only.
     header_text: Vec<u16>,
     last_click: Option<(i32, i32)>,
 }
 
-/// Snapshots the app state. Called inside a short borrow; the frame is
-/// owned and borrows nothing.
+/// Snapshots the state. Called inside a short borrow; borrows nothing.
 pub(super) fn frame(state: &app::AppState) -> Frame {
     Frame {
         header_text: app::header_text(state).encode_utf16().collect(),
@@ -45,7 +41,6 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
     }
 }
 
-/// The client rectangle, in pixels.
 fn client_rect(hwnd: HWND) -> Result<RECT> {
     let mut rect = RECT::default();
     // SAFETY: out-pointer to an initialized local.
@@ -53,11 +48,11 @@ fn client_rect(hwnd: HWND) -> Result<RECT> {
     Ok(rect)
 }
 
-/// Paints one frame. Must only be called from WM_PAINT.
+/// Paints one frame. Call only from WM_PAINT.
 pub(super) fn paint(hwnd: HWND, frame: &Frame) -> Result<()> {
-    // Everything that can fail happens BEFORE BeginPaint. An early `?`
-    // between BeginPaint and EndPaint would skip EndPaint, the dirty region
-    // would never be validated, and Windows would resend WM_PAINT forever.
+    // Everything that can fail runs before BeginPaint. An early return
+    // between BeginPaint and EndPaint would skip EndPaint, leave the dirty
+    // region unvalidated, and WM_PAINT would repeat forever.
     let client = client_rect(hwnd)?;
     let header_brush = AutoBrush::solid(HEADER_COLOR)?;
     let body_brush = AutoBrush::solid(BODY_COLOR)?;
@@ -74,12 +69,9 @@ pub(super) fn paint(hwnd: HWND, frame: &Frame) -> Result<()> {
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     // SAFETY: `hdc` is valid until EndPaint; the brushes live to scope exit.
     unsafe {
-        // Header strip, then body wash.
         FillRect(hdc, &RECT { bottom: HEADER_HEIGHT, ..client }, header_brush.handle());
         FillRect(hdc, &RECT { top: HEADER_HEIGHT, ..client }, body_brush.handle());
 
-        // Header text. DrawTextW's flags are fiddly; one line and no '&'
-        // accelerator processing covers the common case.
         SetTextColor(hdc, HEADER_TEXT_COLOR);
         SetBkMode(hdc, TRANSPARENT);
         DrawTextW(
@@ -89,7 +81,6 @@ pub(super) fn paint(hwnd: HWND, frame: &Frame) -> Result<()> {
             DRAW_TEXT_FORMAT(DT_SINGLELINE.0 | DT_NOPREFIX.0),
         );
 
-        // Click marker.
         if let (Some((x, y)), Some(brush)) = (frame.last_click, marker_brush.as_ref()) {
             let r = MARKER_RADIUS;
             FillRect(
@@ -99,7 +90,7 @@ pub(super) fn paint(hwnd: HWND, frame: &Frame) -> Result<()> {
             );
         }
 
-        // Validates the dirty region. Without it, WM_PAINT repeats forever.
+        // Validates the dirty region.
         let _ = EndPaint(hwnd, &ps);
     }
     Ok(())

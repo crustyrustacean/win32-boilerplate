@@ -1,44 +1,41 @@
 // src/app.rs
 //
-// The app layer: what the program *is*, with no knowledge of Win32. The
-// compiler enforces that (see the line below), so everything here runs in
-// `cargo test` with no window attached.
+// The app layer: what the program is. It cannot name a Win32 type (the next
+// line forbids it), so all of it runs in `cargo test` with no window.
 //
-// Handlers take `&mut AppState` and return an `Effect`: a description of
-// what should happen, not the action itself. The floor (src/win/) turns
-// effects into Win32 calls.
+// Handlers take `&mut AppState` and return an `Effect`: what should happen,
+// not how. src/win/ executes effects.
 
 #![forbid(unsafe_code)]
 
-/// Everything the window shows. The window is a pure function of this.
+/// The window is a pure function of this.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AppState {
-    /// How many times the client area has been clicked.
+    /// Clicks so far.
     pub clicks: u32,
-    /// The last click, in client-area pixels. `None` until the first.
+    /// Last click, in client pixels. `None` until the first.
     pub last_click: Option<(i32, i32)>,
-    /// The client-area size, kept current on resize.
+    /// Client size, kept current on resize.
     pub size: (u32, u32),
 }
 
-/// What a handler wants done. The floor executes these; the app never does.
+/// What a handler asks the floor to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Repaint the window.
+    /// Repaint.
     Repaint,
-    /// Nothing to do.
+    /// Do nothing.
     Nothing,
 }
 
-/// The client area was resized to `width` x `height` pixels.
+/// Resized to `width` x `height` pixels.
 pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effect {
     s.size = (width, height);
-    // The window class repaints the whole window on any resize
-    // (CS_HREDRAW | CS_VREDRAW), so there is nothing to request here.
+    // The window class repaints on resize (CS_HREDRAW | CS_VREDRAW).
     Effect::Nothing
 }
 
-/// The client area was clicked at (`x`, `y`), in pixels.
+/// Clicked at (`x`, `y`), in client pixels.
 pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
     s.clicks += 1;
     s.last_click = Some((x, y));
@@ -50,8 +47,7 @@ pub fn header_text(s: &AppState) -> String {
     format!("Native Win32 from Rust \u{2014} clicks: {}", s.clicks)
 }
 
-// The app layer runs with no window attached. These tests are the proof,
-// and the pattern to copy: drive a handler, assert on the state it returned.
+// No window needed: call a handler, check the state and the effect.
 #[cfg(test)]
 mod tests {
     use super::*;
