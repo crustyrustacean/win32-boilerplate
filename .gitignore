@@ -1,1 +1,3 @@
 /target
+# scratch for test scripts and logs
+.tmp/

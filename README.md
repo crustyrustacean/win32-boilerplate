@@ -1,14 +1,13 @@
 # win32-boilerplate
 
-A minimal, honest, heavily-commented **native Win32 app in Rust** — no framework,
-no wrapper crate, just the Microsoft [`windows`](https://crates.io/crates/windows)
-bindings and the real API underneath. This is the smallest complete program that
-opens a window, paints it, takes input, and shuts down cleanly — with a comment
-at every line that bit us while writing it.
+A minimal, honest, heavily-commented **native Win32 app in Rust**: no
+framework, no wrapper crate, just the Microsoft [`windows`](https://crates.io/crates/windows)
+bindings over the real API. It opens a window, paints it, takes input, and
+shuts down cleanly, with a comment at every line that bit while writing it.
 
-It exists as a **starter and a learning vehicle**: read `src/main.rs` top to
-bottom and you've had the real tour of what Win32 development in Rust is,
-including the parts nobody puts in tutorials.
+It is a **starter and a learning vehicle**. Read `src/` top to bottom (order
+below) and you have had the real tour, including the parts tutorials leave
+out. Copy it, rename the window class, and start deleting.
 
 ```
 cargo run --release     # opens a window; click it; close it
@@ -16,150 +15,167 @@ cargo run --release     # opens a window; click it; close it
 
 ---
 
+## Read it in this order
+
+| File | What it is |
+|---|---|
+| [`src/bin/main.rs`](src/bin/main.rs) | The entry point. Make state, make the window, pump. Nothing else. |
+| [`src/app.rs`](src/app.rs) | What the program *is*. Safe Rust; the compiler forbids `unsafe` here. |
+| [`src/lib.rs`](src/lib.rs) | The module map. |
+| [`src/win/mod.rs`](src/win/mod.rs) | Registers the class, creates the window, runs the message loop. |
+| [`src/win/airlock.rs`](src/win/airlock.rs) | The window procedure: where the OS calls back into the app. |
+| [`src/win/paint.rs`](src/win/paint.rs) | `WM_PAINT`: draws one frame from a snapshot of the state. |
+| [`src/win/wrappers.rs`](src/win/wrappers.rs) | `AutoBrush`: the first RAII wrapper. |
+
+```
+src/
+├── bin/main.rs    the bootstrap
+├── app.rs         the app layer, #![forbid(unsafe_code)]
+├── lib.rs         module map
+└── win/           the floor: the only directory that names windows::Win32
+    ├── mod.rs       run(): register class, create window, message loop
+    ├── airlock.rs   the WndProc boundary + Effect execution
+    ├── paint.rs     WM_PAINT
+    └── wrappers.rs  AutoBrush
+```
+
+---
+
 ## Why this exists
 
-Rust GUI discussions almost immediately become framework discussions (winit,
-egui, iced, Tauri). This project deliberately goes *underneath* all of them:
+Rust GUI discussions quickly become framework discussions (winit, egui,
+iced, Tauri). This project goes *underneath* all of them:
 
-- **To see the floor.** Every Rust GUI framework on Windows is, somewhere at
-  the bottom, the exact code in `src/main.rs`: a window class, a `WndProc`
-  callback, a message loop. Understanding the floor means never being confused
-  by a framework again.
-- **Because it's genuinely viable.** Clean release build: **~6 s**. Binary:
-  **~134 KB**, statically linked against system DLLs, no redistributables, no
-  runtime. 341 lines of code including all commentary. For a solo developer
-  making tools for themselves, that trade is excellent.
-- **To locate the real difficulty.** The hard part of Win32 is not the API's
-  size. It's one specific structural problem, documented below.
+- **To see the floor.** Every Rust GUI framework on Windows is, at the
+  bottom, the code in `src/win/`: a window class, a `WndProc` callback, a
+  message loop. Knowing the floor means never being confused by a framework.
+- **Because it is viable.** Clean release build: a few seconds. Binary:
+  about **120 KB**, linking only system DLLs. No redistributables, no runtime.
+- **To locate the real difficulty.** The hard part of Win32 is not the size
+  of the API. It is one structural problem, described under *The airlock*.
 
 ## The numbers
 
 | Metric | Value |
 |---|---|
-| Clean release build | ~6 s |
-| Incremental rebuild | ~0.3 s |
-| Binary size | ~134 KB |
-| Total dependencies | `windows` + its small support crates |
-| Lines of code (incl. comments) | 341 |
-| `unsafe` density | essentially 100% of the Win32 contact surface |
+| Binary size | ~120 KB |
+| Dependencies | `windows` and its small support crates |
+| Tests | 4, in `app.rs`, no window needed |
+| Where `unsafe` is allowed | `src/win/` only |
 
 ---
 
 ## The philosophy: Win32 is the floor
 
-The organizing idea of this project — and of the Notepad app that builds on it — is:
-
 > **Win32 is the floor. All contact with the floor goes through `unsafe`
 > blocks. Everything above the floor is safe Rust.**
 
-This is not a stylistic preference; it's how `std` itself is built.
-`File::open` is safe because someone drew a line: *below* this line, libc and
-kernel calls happen; *above* it, Rust's guarantees hold. The `unsafe` keyword
-is not a warning sign — it is **the boundary marker of an architecture**.
+This is how `std` is built. `File::open` is safe because someone drew a
+line: below it, libc and kernel calls happen; above it, Rust's guarantees
+hold. `unsafe` is not a warning sign here, it is **the boundary marker of an
+architecture**. Three layers:
 
-Concretely, the architecture has three layers:
+1. **The floor**, `src/win/`. Raw, `unsafe`, C rules. The only directory
+   allowed to name `windows::Win32`.
+2. **The wrappers**, `src/win/wrappers.rs`. Small owning types that uphold
+   an invariant the floor violates: a handle is released exactly once. The
+   test for each: could safe code above it, used however naively, leak or
+   cause undefined behavior? If not, it is sound.
+3. **The app**, `src/app.rs`. Ordinary safe Rust, marked
+   `#![forbid(unsafe_code)]`, which turns "app logic never touches Win32"
+   from a convention into a **compiler-enforced fact**.
 
-1. **The floor** — `windows::Win32::*`. Raw, `unsafe`, C rules.
-   In the flagship project, only one module is allowed to name it.
-2. **The wrappers** — thin owning types (RAII handles, wide-string helpers)
-   that *uphold invariants* the floor violates: handles get released exactly
-   once, GDI objects can't leak, UTF-16 conversion can't be forgotten.
-   The test for each wrapper: can safe code above it, used however naively,
-   cause undefined behavior? If no, the wrapper is sound.
-3. **The app** — ordinary safe Rust. Marked `#![forbid(unsafe_code)]`, which
-   turns "the app logic never touches win32 directly" from a convention into
-   a **compiler-certified theorem**.
+### The app decides; the floor acts
 
-### The airlock (the one place the floor reaches up)
+Handlers in `app.rs` take `&mut AppState` and return an `Effect`: a
+description of what should happen (`Repaint`, `Nothing`), not the action.
+The airlock's `execute` is the only place an effect becomes a Win32 call.
+Nothing in `app.rs` can reach the OS, so all of it runs in `cargo test`.
 
-Everywhere else, you push `unsafe` *down*. But `WndProc` is the floor calling
-**you** — the OS invokes your callback directly, without passing through any
-API you control. You cannot wrap a callback the way you wrap
-`CreateSolidBrush`. That junction gets its own structure — an *airlock*:
+### The airlock
 
-```rust
-// The ONE place unsafe comes up to meet you.
-unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let state = (*ptr).state.clone();   // Rc<RefCell<AppState>>
-    let state = state.borrow();         // reentrant borrow → LOUD PANIC, never aliasing &mut
-    dispatch(msg, wp, lp, &state)       // safe code from here down
-}
-```
+`WndProc` is the one place the floor reaches *up*: the OS calls your
+callback directly, with no API of yours in between, so it cannot be wrapped
+the way `CreateSolidBrush` can. Two rules make it safe to live with:
 
-`RefCell` at the airlock converts the hazard described in PAIN #3 from
-*silent undefined behavior* into *a panic in debug builds you can actually
-debug*. "Safe" ends up meaning: **UB impossible, panics possible, remaining
-invariants documented.** That is exactly the standard `std` holds itself to.
+**1. Owned data crosses every boundary.** `WndProc` is a *reentrant*
+callback: some Win32 calls (MessageBox, menu tracking, window dragging)
+pump messages synchronously and re-enter it on the same call stack. A
+`&mut AppState` held across such a call would be aliased by the inner call:
+undefined behavior the compiler cannot see. So each arm copies what it needs
+out of the state (the paint arm builds a `Frame`), the borrow ends, and only
+then does anything run that could reenter. The rule has a shape the borrow
+checker can check, and it never panics.
 
-### Why WndProc is called the origin of evil (in the comments)
+**2. Post-style APIs only.** `InvalidateRect` (paint later, via the queue),
+never `UpdateWindow` (paint now, re-entrantly). `PostMessage`, not
+`SendMessage`.
 
-The full story is at PAIN #3 in `src/main.rs`. Short version:
+### State discipline
 
-- **Tedium layer:** `wparam`/`lparam` arrive as packed `isize`s with a
-  different bit-layout convention per message. You hand-decode them.
-- **Danger layer:** `WndProc` is a *reentrant callback into untracked mutable
-  state*. Several Win32 calls (`UpdateWindow`, `MessageBox`, menu tracking,
-  window dragging) pump messages **synchronously** — re-entering your
-  `WndProc` down the same call stack. If you're holding `&mut AppState` at
-  that moment, you get two aliasing `&mut` to the same state: UB by Rust's
-  rules, invisible to the compiler. The house rule in this boilerplate:
-  **never hold the state reference across a call that might pump messages** —
-  prefer queue-deferring APIs (`InvalidateRect`, not `UpdateWindow`;
-  `PostMessage`, not `SendMessage`).
+The window is a *pure function of* `AppState`. Handlers mutate the state
+and return effects; `WM_PAINT` draws from a snapshot of the state and from
+nothing else; no handler draws in response to input.
+
+The state is boxed, the pointer is passed to `CreateWindowExW`, and
+`WM_NCCREATE` parks it in the window's `GWLP_USERDATA` slot. It is freed at
+`WM_NCDESTROY`, the true last message, and the slot is set to null right
+after, so a late message finds null instead of freed memory.
 
 ---
 
 ## The pain points (the honest list)
 
-Each `[PAIN]` marker in `src/main.rs` marks one of these at the exact line:
+Each `[PAIN]` marker in the source marks one of these at the exact line:
 
-| # | Pain | Status in this repo |
-|---|---|---|
-| 1 | Feature-gating: "unresolved import" errors don't name the feature to add | documented workaround (grep the registry source) |
-| 2 | `WndProc` has no `self` — state must be smuggled via `GWLP_USERDATA` | pattern implemented |
-| 3 | Reentrancy → aliasing `&mut` → UB | house rule + planned airlock (see philosophy) |
-| 4 | Raw-pointer choreography (park, recover, free — by hand) | pattern implemented |
-| 5 | `COLORREF` is BGR byte order, not RGB | documented |
-| 6 | UTF-16 everywhere; `w!` covers literals only | documented |
-| 7 | GDI objects leak unless you manage them | **fixed** — `AutoBrush` RAII wrapper (~20 lines) |
-| 8 | `GetModuleHandleW(None)` = "my own exe" | documented |
-| 9 | Resource IDs masquerading as strings (`IDC_ARROW`) | documented |
-| 10 | Message-loop / `WM_QUIT` / `PostQuitMessage` ritual triangle | documented |
-| 11 | `GetMessageW` returns **-1 on error**, not just 0 on quit — `.as_bool()` patterns spin hot forever | fixed — `<= 0` termination test |
+| # | Pain | Where | Status |
+|---|---|---|---|
+| 1 | Feature-gating: "unresolved import" errors do not name the feature to add | `win/mod.rs` | documented: grep the crate's generated source |
+| 2 | `WndProc` has no `self`: state must be smuggled through `GWLP_USERDATA` | `win/airlock.rs` | pattern implemented |
+| 3 | Reentrancy: aliasing `&mut` is undefined behavior | `win/airlock.rs` | **fixed by rule**: owned data across every boundary |
+| 4 | Raw-pointer choreography (park, recover, free, by hand) | `win/airlock.rs` | pattern implemented, every dereference justified |
+| 5 | `COLORREF` is BGR byte order, not RGB | `win/paint.rs` | documented |
+| 6 | UTF-16 everywhere; `w!` covers literals only | `win/paint.rs` | documented |
+| 7 | GDI objects leak unless you manage them | `win/wrappers.rs` | **fixed**: `AutoBrush` |
+| 8 | `GetModuleHandleW(None)` is "my own exe" | `win/mod.rs` | documented |
+| 9 | Resource IDs masquerading as strings (`IDC_ARROW`) | `win/mod.rs` | documented |
+| 10 | Message loop, `WM_QUIT`, `PostQuitMessage`: three rituals nothing checks | `win/mod.rs`, `win/airlock.rs` | documented |
+| 11 | `GetMessageW` returns **-1 on error**, not just 0 on quit | `win/mod.rs` | **fixed**: the `<= 0` test |
 
-Absorbed from the [rusty-notepad](https://github.com/crustyrustacean/rusty-notepad)
-project (the flagship app this starter seeds): Result-returning handlers with a
-visible error path, the `state()` recovery helper, the `-1` message-loop fix,
-RAII for GDI objects, and a `WM_SIZE` handler demonstrating the second `lparam`
-packing convention. Lessons flow app → starter → next app.
+The pattern: the `windows` crate removes the *declaration* burden of Win32
+completely. What remains is the API's inherent complexity, the same a C++
+developer faces. Rust changes what wraps it, not what it is.
 
-The pattern across the list: the `windows` crate removes the *declaration*
-burden of Win32 completely; what remains is the API's *inherent* complexity —
-the same complexity a C++ developer faces. Rust changes what wraps it, not
-what it is.
+## Bugs found (and what they taught)
 
-## ⚠ Version drift
+These were found the hard way in projects built on this starter. Each is
+fixed here; the reasons are kept because they will be met again.
 
-The `windows` crate reshapes signatures between **minor** releases. Building
-this repo's first draft from memory against 0.62 hit five of them at once:
-
-- `FillRect` takes `HBRUSH` **by value** (was `&HBRUSH`)
-- `WNDCLASSEXW::hCursor` is `HCURSOR`, no longer `Option<HCURSOR>`
-- `WNDCLASSEXW::hbrBackground` is `HBRUSH`, no longer `Option<HBRUSH>`
-- `GetClientRect` moved to `Win32::UI::WindowsAndMessaging` (not `Graphics::Gdi`)
-- `ShowWindow` takes `HWND` by value
-
-**Rule: trust the generated source over your memory of the C API.** It's on
-disk, greppable:
-
-```
-~/.cargo/registry/src/*/windows-0.62.2/src/Windows/Win32/...
-```
-
-Also Rust-edition relevant: `static mut` reference patterns are now **hard
-errors** (`static_mut_refs`), and `unsafe fn` bodies no longer imply an
-`unsafe` block (`unsafe_op_in_unsafe_fn`) — every Win32 call in `main.rs`
-carries its own tight `unsafe { }`, which is exactly the visibility you want.
+- **No console window in release builds.** Rust links every binary as a
+  *console* program unless told otherwise, so a terminal opened beside the
+  window. Fixed with
+  `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` in
+  `bin/main.rs`. Release only: debug builds keep the console so errors from
+  `cargo run` still print.
+- **The quit that never was.** State was freed in `WM_DESTROY` and the
+  `PostQuitMessage` call was moved out with it, on the belief that
+  `DefWindowProcW` quits. **It never does; only the app posts `WM_QUIT`.**
+  The window closed and the process hung. *Lesson:* `WM_DESTROY` is not
+  teardown by default.
+- **State freed too early.** `WM_DESTROY` is not the last message;
+  `WM_NCDESTROY` is, and messages can arrive between them. The state is now
+  freed at `WM_NCDESTROY` and the slot nulled. *Lesson:* pair the lifetime
+  to the true last message, and leave a null behind for stragglers.
+- **The endless repaint.** Handler code used `?` between `BeginPaint` and
+  `EndPaint`. An early return skipped `EndPaint`, the dirty region was never
+  validated, and Windows resent `WM_PAINT` forever. Everything fallible now
+  happens before `BeginPaint`. *Lesson:* a bracket that validates on exit
+  must not be escapable.
+- **The catch-all that looked like a constant.** A `WM_...` name used in a
+  `match` arm without being imported becomes a *binding*: the arm matches
+  every message and silently swallows the rest. Rust's only hint is an
+  "unreachable pattern" warning. *Lesson:* never `#[allow]` that warning
+  away.
 
 ---
 
@@ -169,61 +185,70 @@ carries its own tight `unsafe { }`, which is exactly the visibility you want.
 cargo new my-app
 cd my-app
 cargo add windows --features Win32_Foundation,Win32_Graphics_Gdi,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
-# copy src/main.rs; rename the window class; start deleting
+# copy src/ and the [[bin]] + [profile.release] blocks from Cargo.toml
+# rename the window class in src/win/mod.rs
 ```
 
-The four features above are the minimal set for a windowed app. Each feature
-group adds compile time — add more only when an import demands it.
+The four features are the minimum for a windowed app. Each feature adds
+compile time; add more only when an import demands it.
+
+**Where to put new code:**
+
+| You are adding... | It goes in |
+|---|---|
+| State, or a rule about behavior | `app.rs`, with a test |
+| A response to a new window message | an arm in `airlock.rs`'s `dispatch` |
+| Something drawn | `paint.rs`, fed by a new field on `Frame` |
+| An owned Win32 resource | a wrapper in `wrappers.rs` |
 
 ## Where to jump off
 
-**Next steps for a real app, in the order you'll feel the need:**
+In the order the need is usually felt:
 
-1. **DPI awareness manifest** — without it your window renders at 96-DPI size
-   and *blurs* on any scaled display. `embed-resource`/`winres` in `build.rs`,
-   plus `SetProcessDpiAwarenessContext` at startup. Do this first.
-2. **Extend RAII beyond `AutoBrush`** — the same Drop pattern for HDCs, fonts,
-   region objects, and (hardest, most valuable) a safe window handle wrapper.
-3. **The airlock** — `RefCell` state + dispatch function (see philosophy).
-   Converts reentrancy UB into panics.
-4. **Direct2D / DirectWrite** (`Win32_Graphics_Direct2D`, `_DirectWrite`
-   features) — GDI is fine for utility UI; D2D is where rendering gets good.
-5. **Controls & resources** — menus, `CreateWindowExW` child controls (EDIT,
-   BUTTON), `.rc` files for icons/accelerators. This is the classic Win32
-   "everything is a window" model earning its keep.
+1. **DPI awareness**: a per-monitor DPI manifest, or the window blurs on
+   scaled displays.
+2. **More wrappers**: the `AutoBrush` pattern for fonts, DCs, regions.
+3. **Menus and accelerators**: a declarative menu that builds both the
+   `HMENU` and the accelerator table.
+4. **Direct2D / DirectWrite** for real text: layout, hit-testing, a caret.
+   GDI is fine for utility UI and painful beyond it.
 
-**If you'd rather not touch the floor at all** (all legitimate, all built on
-the code in this repo): [`native-windows-gui`](https://crates.io/crates/native-windows-gui)
+[`rusty-notepad`](https://github.com/crustyrustacean/rusty-notepad) is the
+flagship built on this starter. Each of the above is implemented there,
+with the same layout and the same `[PAIN]` numbering, and the lessons flow
+back: the bug list above is its contribution to this file.
+
+**If you would rather not touch the floor at all** (all built on the code
+in this repo): [`native-windows-gui`](https://crates.io/crates/native-windows-gui)
 (thin Win32 controls wrapper), [`winit`](https://crates.io/crates/winit)
 (windowing for games), [`egui`](https://crates.io/crates/egui) /
 [`iced`](https://crates.io/crates/iced) (immediate/retained-mode GUI).
 
 **References:**
-[microsoft/windows-rs](https://github.com/microsoft/windows-rs) (crate + examples),
-[win32 API docs](https://learn.microsoft.com/en-us/windows/win32/),
-[Raymond Chen, The Old New Thing](https://devblogs.microsoft.com/oldnewthing/) —
+[microsoft/windows-rs](https://github.com/microsoft/windows-rs) (the crate and its examples),
+[Win32 API docs](https://learn.microsoft.com/en-us/windows/win32/api/),
+[Raymond Chen, The Old New Thing](https://devblogs.microsoft.com/oldnewthing/):
 required reading for the message-loop worldview.
 
 ---
 
-## Roadmap
+## Version drift
 
-[rusty-notepad](https://github.com/crustyrustacean/rusty-notepad) is the
-**flagship learning vehicle**: a real application aligned with this starter's
-skeleton (the two repos share patterns, [PAIN] numbering, and commentary —
-when one learns, the other is updated). Notepad's roadmap there:
+The `windows` crate reshapes signatures between **minor** releases. Building
+this repo's first draft from memory against 0.62 hit five at once:
 
-- RAII wrappers extended beyond brushes (handles, wide strings),
-- the `RefCell` airlock `WndProc` with a safe `dispatch`,
-- menus, an edit control, file open/save — the actual Notepad feature set,
-- every new pain point added to the honest list, at the line that caused it.
+- `FillRect` takes `HBRUSH` **by value** (was `&HBRUSH`)
+- `WNDCLASSEXW::hCursor` is `HCURSOR`, no longer `Option<HCURSOR>`
+- `WNDCLASSEXW::hbrBackground` is `HBRUSH`, no longer `Option<HBRUSH>`
+- `GetClientRect` lives in `UI::WindowsAndMessaging`, not `Graphics::Gdi`
+- `ShowWindow` takes `HWND` by value
 
-This repo stays a minimal starter: periodically revisited, updated with
-lessons from flagship projects, never allowed to grow into a framework.
+**Rule: trust the generated source over your memory of the C API.** It is on
+disk and greppable, under the cargo registry's `src/*/windows-<version>/`
+directory. The same rule for *where a function lives*: `InvalidateRect` is
+in `Graphics::Gdi` in this version.
 
-## Provenance
-
-Built as a proof-of-concept to answer one question — *how feasible is native
-Win32 development in Rust, really?* — then promoted to a starter. The answer:
-**viable, small-footprint, and unusually educational.** The floor is closer
-than you'd think, and standing on it is fine.
+Also edition 2024: referencing `static mut` is a hard error
+(`static_mut_refs`), and an `unsafe fn` body no longer implies an `unsafe`
+block (`unsafe_op_in_unsafe_fn`). Every Win32 call here carries its own
+tight `unsafe { }` with a `SAFETY:` note, which is the visibility you want.
