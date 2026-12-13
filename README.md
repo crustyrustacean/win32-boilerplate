@@ -50,8 +50,14 @@ you enable `Win32_UI_WindowsAndMessaging` and so on for the modules you use.
 Almost every function is `unsafe`, because it is a C API with C's rules.
 
 Its signatures change between minor releases (nullability, ownership, which
-module a function sits in). When one looks wrong, grep the crate's generated
-source under the cargo registry and trust it over memory of the C API.
+module a function sits in). When one looks wrong, check the
+[Rust API reference](https://microsoft.github.io/windows-docs-rs/) or the
+crate's generated source under the cargo registry, and trust what you find
+over memory of the C API.
+
+**Finding a feature:** type an API name into the
+[feature search](https://microsoft.github.io/windows-rs/features) and it
+names the Cargo feature to enable. An "unresolved import" never does.
 
 ---
 
@@ -109,7 +115,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 
 | # | Pain | Where | Status |
 |---|---|---|---|
-| 1 | A missing crate feature gives an "unresolved import" that does not name it | `win/mod.rs` | documented |
+| 1 | A missing crate feature gives an "unresolved import" that does not name it | `win/mod.rs` | documented: use the [feature search](#reference) |
 | 2 | `WndProc` has no `self`; state is smuggled through `GWLP_USERDATA` | `win/airlock.rs` | implemented |
 | 3 | `WndProc` re-enters itself; a held `&mut` becomes undefined behavior | `win/airlock.rs` | **fixed by rule** (owned data) |
 | 4 | Raw-pointer choreography: park, recover, free, by hand | `win/airlock.rs` | implemented, each dereference justified |
@@ -199,11 +205,22 @@ worked example, in this same layout.
    count at one; `reqwest` is more ergonomic and brings a large dependency
    tree. Either way, off the UI thread.
 
-If you would rather not touch the floor at all, these are all built on the
-code in this repo: [`native-windows-gui`](https://crates.io/crates/native-windows-gui)
-(thin Win32 controls wrapper), [`winit`](https://crates.io/crates/winit)
-(windowing for games), [`egui`](https://crates.io/crates/egui) and
-[`iced`](https://crates.io/crates/iced) (immediate and retained-mode GUI).
+### If you would rather not write the floor yourself
+
+Closest first:
+
+- [`windows-window`](https://crates.io/crates/windows-window), from the same
+  Microsoft project as the `windows` crate, creates a window and runs its
+  message loop for you and hands you the `HWND`. It is this starter's
+  `win/mod.rs` and `airlock.rs` as a library; you still paint and handle
+  messages yourself. The project's README suggests preferring these focused
+  crates when they cover the need.
+- [`native-windows-gui`](https://crates.io/crates/native-windows-gui): a thin
+  wrapper over the Win32 controls (buttons, text boxes, list views).
+- [`winit`](https://crates.io/crates/winit): windowing and input, portable,
+  for games and custom renderers.
+- [`egui`](https://crates.io/crates/egui) and [`iced`](https://crates.io/crates/iced):
+  immediate-mode and retained-mode GUI, portable, drawn by the GPU.
 
 ---
 
@@ -227,7 +244,39 @@ destructors running.
 
 ## References
 
-- [windows-rs](https://github.com/microsoft/windows-rs): the crate and its examples.
-- [Win32 API reference](https://learn.microsoft.com/en-us/windows/win32/api/).
-- [Raymond Chen, The Old New Thing](https://devblogs.microsoft.com/oldnewthing/):
-  the message-loop worldview, from someone who was there.
+### The model, in Microsoft's own tutorial
+
+The [Get Started with Win32 and C++](https://learn.microsoft.com/en-us/windows/win32/learnwin32/learn-to-program-for-windows)
+series is the best short explanation of what this repo does. It is in C++,
+but the API calls are the same. Read it in this order, next to the code:
+
+| Read | For | Next to |
+|---|---|---|
+| [Window Messages](https://learn.microsoft.com/en-us/windows/win32/learnwin32/window-messages) | the message loop, and why it blocks | `win/mod.rs` |
+| [Writing the Window Procedure](https://learn.microsoft.com/en-us/windows/win32/learnwin32/writing-the-window-procedure) | `wParam`/`lParam`, and why `WM_SIZE` needs bit shifts | `win/airlock.rs` |
+| [Painting the Window](https://learn.microsoft.com/en-us/windows/win32/learnwin32/painting-the-window) | `WM_PAINT`, the update region, `BeginPaint`/`EndPaint` | `win/paint.rs` |
+
+For going deeper on one topic: [About Messages and Message Queues](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-messages-and-message-queues)
+(which is also where Microsoft documents that `GetMessage` returns -1 on
+error) and [About Window Procedures](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-window-procedures).
+
+### Reference
+
+- [Win32 API reference](https://learn.microsoft.com/en-us/windows/win32/api/): every function, by header.
+- [Window Notifications](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-notifications): every `WM_` message and what its parameters mean.
+- [Rust API reference for the `windows` crate](https://microsoft.github.io/windows-docs-rs/): the same API, with the Rust signatures.
+- [Feature search](https://microsoft.github.io/windows-rs/features): API name in, Cargo feature out.
+- [windows-rs](https://github.com/microsoft/windows-rs): the crate's repo, with [samples](https://github.com/microsoft/windows-rs/tree/master/crates/samples/windows) including `windows-direct2d` and `windows-file-dialogs`.
+- [Rust for Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/rust-for-windows): Microsoft's own introduction to using the crate.
+
+### For the directions below
+
+- **Direct2D:** [Create a simple Direct2D application](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-quickstart).
+- **DirectWrite:** [Getting Started with DirectWrite](https://learn.microsoft.com/en-us/windows/win32/directwrite/getting-started-with-directwrite), then [Hit Testing on a Text Layout](https://learn.microsoft.com/en-us/windows/win32/directwrite/how-to-perform-hit-testing-on-a-text-layout) (what a caret and a selection are built on).
+- **DPI:** [High DPI Desktop Application Development on Windows](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows), and [Setting the default DPI awareness for a process](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process) for the manifest itself.
+
+### Books and long-form
+
+- Charles Petzold, [*Programming Windows*, 5th edition](https://www.charlespetzold.com/pw5/) (1998). **The** book on the raw Win32 API, and still accurate for the windowing model: messages, painting, keyboard, mouse, timers, controls. The edition to get is the 5th; the 6th is about Windows Store apps.
+- [theForger's Win32 API Tutorial](https://winprog.org/tutorial/): shorter than Petzold, and the only popular walkthrough of resources, menus, dialogs and common controls that is free online. Old, but so is the API it describes.
+- Raymond Chen, [The Old New Thing](https://devblogs.microsoft.com/oldnewthing/): why Windows works the way it does, from someone who was there. Search it when a behaviour makes no sense.

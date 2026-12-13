@@ -5,8 +5,9 @@
 //
 // [PAIN] #1: the `windows` crate is feature-gated by Win32 namespace. A
 // missing feature gives an "unresolved import" error that does not name the
-// feature to add. Grep the crate's generated source under the cargo registry
-// and trust it over your memory of the C API. Each feature costs compile time.
+// feature to add. Look the API up in the feature search:
+// https://microsoft.github.io/windows-rs/features
+// Each feature costs compile time.
 
 mod airlock;
 mod paint;
@@ -74,6 +75,7 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
     //
     // [PAIN] #11: GetMessageW returns -1 on error, not just 0 on quit. Tests
     // like `!= WM_QUIT` or `.as_bool()` read -1 as true and spin forever.
+    // https://learn.microsoft.com/en-us/windows/win32/winmsg/about-messages-and-message-queues
     //
     // [PAIN] #10: nothing checks that this loop, WM_QUIT, and WM_DESTROY's
     // PostQuitMessage agree. All three must be present.

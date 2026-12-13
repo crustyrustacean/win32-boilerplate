@@ -53,6 +53,7 @@ pub(super) fn paint(hwnd: HWND, frame: &Frame) -> Result<()> {
     // Everything that can fail runs before BeginPaint. An early return
     // between BeginPaint and EndPaint would skip EndPaint, leave the dirty
     // region unvalidated, and WM_PAINT would repeat forever.
+    // https://learn.microsoft.com/en-us/windows/win32/learnwin32/painting-the-window
     let client = client_rect(hwnd)?;
     let header_brush = AutoBrush::solid(HEADER_COLOR)?;
     let body_brush = AutoBrush::solid(BODY_COLOR)?;
