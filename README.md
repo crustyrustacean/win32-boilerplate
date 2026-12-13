@@ -234,8 +234,11 @@ required reading for the message-loop worldview.
 
 ## Version drift
 
-The `windows` crate reshapes signatures between **minor** releases. Building
-this repo's first draft from memory against 0.62 hit five at once:
+The `windows` crate reshapes signatures between **minor** releases: nullability,
+ownership, which module a function lives in. This starter is on **0.101**, the
+same version as `rusty-notepad`. Building its first draft from memory against
+an earlier release hit five of these at once, and all five still hold on
+0.101:
 
 - `FillRect` takes `HBRUSH` **by value** (was `&HBRUSH`)
 - `WNDCLASSEXW::hCursor` is `HCURSOR`, no longer `Option<HCURSOR>`
