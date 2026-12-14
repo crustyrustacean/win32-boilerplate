@@ -1,3 +1,6 @@
 /target
 # scratch for test scripts and logs
 .tmp/
+
+# session planning scratch
+.plans/
