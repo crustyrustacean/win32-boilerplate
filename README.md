@@ -2,15 +2,20 @@
 
 A minimal **native Win32 app in Rust**: no framework, no wrapper crate, only
 the Microsoft [`windows`](https://crates.io/crates/windows) bindings over the
-real API. It opens a window, paints it, takes input, and shuts down cleanly.
+real API. It opens a window, paints it with **Direct2D**, shapes its text
+with **DirectWrite**, takes input, and shuts down cleanly.
 
 It is both a **starter** (copy it, rename the window class, start deleting)
 and a **tour**: every line that bit while writing it has a short comment.
 
 ```
 cargo run --release     # opens a window; click it; close it
-cargo test              # the app logic, with no window
+cargo test              # app logic AND text layout, no window needed
 ```
+
+As of 0.3.0 the GDI renderer is gone. Pixels are Direct2D, text is
+DirectWrite, and the retained text layout is the hook a real app hangs its
+caret, selection, and scrolling on. (See [The rendering floor](#the-rendering-floor).)
 
 ---
 
@@ -61,6 +66,44 @@ names the Cargo feature to enable. An "unresolved import" never does.
 
 ---
 
+## The rendering floor
+
+Painting is two systems, and the split is the whole idea:
+
+- **Direct2D** puts pixels on screen: fill rectangles, clear, draw text.
+- **DirectWrite** shapes and measures text: what a string looks like, how
+  wide it is, where character N sits, which character is under a pixel.
+
+The windowing model does not change: messages, `WM_PAINT`, update regions.
+An HWND app is never "pure D2D" — the windowing floor is GDI-shaped, and its
+contracts (update regions!) still bind you. See [PAIN] #12.
+
+Three facts drive the renderer in `win/d2d.rs`:
+
+**Two resource lifetimes.** *Device-independent* resources — the D2D and
+DWrite factories, the text format, every `IDWriteTextLayout` — live for the
+process. *Device-dependent* resources — the render target and its brushes —
+die when the GPU device is lost: a fullscreen mode switch, a driver reset, a
+remote session change. The renderer holds the target in an `Option`;
+`EndDraw` returns `D2DERR_RECREATE_TARGET`, everything device-dependent is
+dropped, and the next frame rebuilds. Brushes are created once and reused:
+the per-paint brush was a GDI habit (former [PAIN] #7), and it is wrong here.
+
+**Coordinates are DIPs.** Direct2D measures in 1/96-inch units, `f32`. The
+window reports pixels (`WM_SIZE`, client rects); the renderer converts once,
+through the target's DPI, and everything downstream is DIPs. This is why the
+click marker lands where you clicked on a scaled display.
+
+**The layout is the hook.** `layout()` builds an `IDWriteTextLayout` for the
+frame's text and keeps it. Queries against that object are how a real app is
+built: `GetMetrics` (scrollbar math), `HitTestPoint` (click → character),
+`HitTestTextPosition` (caret position), `HitTestTextRange` (selection
+rectangles). The repo's tests demonstrate one, headless — no window needed.
+[`rusty-notepad`](https://github.com/crustyrustacean/rusty-notepad) grew its
+caret, selection and scroll from exactly this surface.
+
+---
+
 ## Layout
 
 ```
@@ -71,8 +114,8 @@ src/
 └── win/           the floor: the only directory that names Win32
     ├── mod.rs       register the class, create the window, message loop
     ├── airlock.rs   WndProc, and where effects become Win32 calls
-    ├── paint.rs     WM_PAINT
-    └── wrappers.rs  AutoBrush
+    ├── paint.rs     the WM_PAINT contract: frame, layout, draw
+    └── d2d.rs       the rendering floor: Direct2D + DirectWrite
 ```
 
 **Win32 is the floor. All contact with it is `unsafe`; everything above it is
@@ -80,9 +123,13 @@ safe Rust.** Three layers:
 
 | Layer | Where | Rule |
 |---|---|---|
-| Floor | `src/win/` | Raw Win32. Each `unsafe` block has a one-line `SAFETY:` note. |
-| Wrappers | `src/win/wrappers.rs` | Owning types that release a handle exactly once (`AutoBrush`). |
+| Windowing floor | `src/win/` | Raw Win32. Each `unsafe` block has a one-line `SAFETY:` note. |
+| Rendering floor | `src/win/d2d.rs` | Direct2D/DirectWrite. Declared: the lowest this repo goes to put pixels on screen. |
 | App | `src/app.rs` | `#![forbid(unsafe_code)]`. Plain Rust, unit-tested with no window. |
+
+Below the rendering floor sits D3D and DirectComposition; above it sit the
+framework crates. Both are deliberately out of scope — it takes a [PAIN] to
+visit either.
 
 Two rules connect them:
 
@@ -96,7 +143,7 @@ Two rules connect them:
   borrow checker can see.
 
 Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
-`win/paint.rs`, `win/wrappers.rs`.
+`win/paint.rs`, `win/d2d.rs`.
 
 ## Where new code goes
 
@@ -104,8 +151,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 |---|---|
 | State, or a rule about behaviour | `app.rs`, with a test |
 | A response to a window message | an arm in `airlock.rs`'s `dispatch` |
-| Something drawn | `paint.rs`, fed by a new field on `Frame` |
-| An owned Win32 resource | a wrapper in `wrappers.rs` |
+| Something drawn | a field on `Frame` in `paint.rs`, drawn in `d2d.rs`'s `draw` |
+| Text you must query (caret, selection, scroll) | a query on the retained `IDWriteTextLayout` in `d2d.rs` |
 
 ---
 
@@ -119,13 +166,15 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 2 | `WndProc` has no `self`; state is smuggled through `GWLP_USERDATA` | `win/airlock.rs` | implemented |
 | 3 | `WndProc` re-enters itself; a held `&mut` becomes undefined behavior | `win/airlock.rs` | **fixed by rule** (owned data) |
 | 4 | Raw-pointer choreography: park, recover, free, by hand | `win/airlock.rs` | implemented, each dereference justified |
-| 5 | `COLORREF` is BGR byte order, not RGB | `win/paint.rs` | documented |
-| 6 | UTF-16 everywhere; `w!` covers literals only | `win/paint.rs` | documented |
-| 7 | GDI objects leak unless `DeleteObject` is called | `win/wrappers.rs` | **fixed** (`AutoBrush`) |
+| 5 | `COLORREF` is BGR byte order, not RGB | — | **retired with GDI**; D2D colors are RGBA floats, still undocumented in the type (see `d2d.rs`) |
+| 6 | UTF-16 everywhere; `w!` covers literals only | `win/d2d.rs` | documented (`CreateTextLayout` takes `&[u16]`) |
+| 7 | GDI objects leak unless `DeleteObject` is called | — | **retired with GDI**; COM references own D2D/DWrite objects, and brushes are created once, not per paint |
 | 8 | `GetModuleHandleW(None)` is "my own exe" | `win/mod.rs` | documented |
 | 9 | Resource IDs masquerade as strings (`IDC_ARROW`) | `win/mod.rs` | documented |
 | 10 | Message loop, `WM_QUIT`, `PostQuitMessage`: nothing checks they agree | `win/mod.rs` | documented |
 | 11 | `GetMessageW` returns **-1 on error**, not just 0 on quit | `win/mod.rs` | **fixed** (`<= 0`) |
+| 12 | D2D's `BeginDraw`/`EndDraw` do not validate the update region; GDI's `BeginPaint`/`EndPaint` did it for you | `win/d2d.rs` | **fixed** (`ValidateRect` after the frame, before `EndDraw`) |
+| 13 | D2D names `DrawText`, GDI named `DrawTextW`; module membership moves between crate versions | `win/d2d.rs` | documented: check the generated source, not memory |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
@@ -148,6 +197,13 @@ Found the hard way in projects built on this starter. All are fixed here.
 - **Endless repaint.** An early return between `BeginPaint` and `EndPaint`
   skips `EndPaint`, which validates the dirty region, so `WM_PAINT` repeats
   forever. Everything that can fail runs before `BeginPaint`.
+- **The endless repaint, D2D edition.** Swapping GDI for Direct2D brings the
+  trap back silently: `BeginDraw`/`EndDraw` do **not** validate the update
+  region — only GDI's `BeginPaint`/`EndPaint` did, as a side effect. The app
+  painted correctly and then repainted about ninety times a second, forever;
+  dialogs starved and the close button felt dead. Fixed with an explicit
+  `ValidateRect` after the frame ([PAIN] #12). An HWND app is never "pure
+  D2D": the windowing floor's contracts still bind you.
 - **The catch-all that looked like a constant.** A `WM_…` name used in a
   `match` arm but never imported becomes a *binding*: the arm matches every
   message and swallows the rest. Rust only warns "unreachable pattern".
@@ -160,43 +216,49 @@ Found the hard way in projects built on this starter. All are fixed here.
 None of this is in the starter. It is the map of where a real app goes
 next; `rusty-notepad` has built items 3 and 5 in this layout.
 
-### GDI or Direct2D / DirectWrite
+### Where the renderer goes next
 
-This starter paints with **GDI** (1985): device contexts, brushes,
-`FillRect`, `DrawTextW`. It is simple, it is everywhere, and it is enough for
-utility UI. It is also unaccelerated, has weak text layout, and scales badly
-on high-DPI displays.
+This starter renders with **Direct2D** (pixels) and **DirectWrite** (text):
+GPU-accelerated, DPI-aware, real font shaping, and *layout you can query* —
+which character is under this pixel, where does character N sit. That query
+surface is what an editor's caret and selection are built on.
 
-**Direct2D** (drawing) and **DirectWrite** (text) are the modern pair:
-GPU-accelerated, DPI-aware, with real font shaping and, crucially, *layout
-you can query* (which character is under this pixel, where is character N).
-That is what an editor's caret and selection are built on.
+It uses the simple target: `ID2D1HwndRenderTarget`, which draws and presents
+straight to the window. Two rungs further down sit `ID2D1DeviceContext` on a
+DXGI swapchain (partial presents, DirectComposition), and beyond that the
+glyph-atlas approach — DirectWrite shapes, a D3D pipeline composites, which
+is how Windows Terminal renders. Same DirectWrite at every rung; it is the
+font system of Windows, and even Chromium takes its font data from it. You
+replace the paintbrush long before you replace the ruler, and only a [PAIN]
+justifies descending.
 
-What changes when you move:
-
-| | GDI | Direct2D / DirectWrite |
+| | This repo (`ID2D1HwndRenderTarget`) | Device context + swapchain |
 |---|---|---|
-| Resources | Create and delete per use | COM objects held for the window's life; the device can be *lost* and rebuilt |
-| Paint validation | `BeginPaint`/`EndPaint` do it | You call `ValidateRect` yourself, or `WM_PAINT` repeats forever |
-| Coordinates | pixels | DIPs (1/96 inch), `f32` |
-| Text | a string in a rectangle | a layout object with hit-testing and metrics |
+| Presentation | `EndDraw` blits the frame | DXGI swapchain, partial presents |
+| Damage tracking | whole-window `InvalidateRect` | redraw only what changed |
+| Complexity | one object, one lifetime rule | swapchain buffers, composition |
 
 The windowing model does not change: messages, `WM_PAINT`, update regions
 are the same. An HWND app is never "pure D2D"; it straddles both.
 [`rusty-notepad`](https://github.com/crustyrustacean/rusty-notepad) is the
-worked example, in this same layout.
+worked example, in this same layout, with the caret and selection grown from
+this repo's retained layout.
 
 ### Other directions, in the order the need is usually felt
 
-1. **DPI awareness.** Add a per-monitor DPI manifest, or the window renders
-   at 96-DPI size and blurs on scaled displays.
-2. **More wrappers.** The `AutoBrush` pattern for fonts, DCs, regions.
+1. **DPI awareness.** The render target scales text and layout already; what
+   remains is a per-monitor DPI manifest, or the window renders at 96-DPI
+   size and blurs on scaled displays.
+2. **The caret.** `HitTestTextPosition` gives the rectangle; draw it with a
+   `FillRectangle`, blink it with `WM_TIMER`. Click-to-place is
+   `HitTestPoint`. The flagship built both from this repo's `d2d.rs`.
 3. **Menus and accelerators.** Declare the menu as data and build both the
    `HMENU` and the accelerator table from it. Note that Ctrl combinations do
    not arrive as `WM_CHAR`; they need an accelerator table.
 4. **Standard controls.** Buttons and edit boxes are themselves windows,
    created with `CreateWindowExW` and talked to by message.
-5. **Direct2D / DirectWrite**, above.
+5. **Custom `IDWriteTextRenderer`.** Only when `DrawTextLayout` runs out:
+   drawing selection *under* text, per-run syntax coloring, inline objects.
 6. **Threading.** Anything slow (network, disk on a large file) leaves the UI
    thread: `WndProc` blocks the whole window. A worker thread that posts a
    message with its result is the simplest bridge; there is no async runtime
@@ -229,13 +291,18 @@ Closest first:
 ```bash
 cargo new my-app
 cd my-app
-cargo add windows --features Win32_Foundation,Win32_Graphics_Gdi,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
+cargo add windows --features Win32_Foundation,Win32_Graphics_Gdi,Win32_Graphics_Direct2D,Win32_Graphics_Direct2D_Common,Win32_Graphics_DirectWrite,Win32_Graphics_Dxgi,Win32_Graphics_Dxgi_Common,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
+cargo add windows-numerics
 # copy src/, plus the [[bin]] and [profile.release] blocks from Cargo.toml
 # rename the window class in src/win/mod.rs, and the crate name in bin/main.rs
 ```
 
-Those four features are the minimum for a windowed app. Add more only when an
-import demands it; each costs compile time.
+The first four features open a window; the Direct2D, DirectWrite and DXGI
+ones paint it. (Direct2D's `D2D_RECT_F` and `D2D_SIZE_U` live in the
+`_Common` feature; the pixel format constant lives in `Dxgi_Common`.)
+`windows-numerics` supplies `Vector2` for `DrawTextLayout`'s origin, and is
+versioned with the `windows` crate. Add more only when an import demands it;
+each costs compile time.
 
 The release profile optimises for size (`opt-level = "s"`, LTO, one codegen
 unit): a GUI app's time goes to the OS and the GPU, so nothing measurable is
@@ -269,10 +336,11 @@ error) and [About Window Procedures](https://learn.microsoft.com/en-us/windows/w
 - [windows-rs](https://github.com/microsoft/windows-rs): the crate's repo, with [samples](https://github.com/microsoft/windows-rs/tree/master/crates/samples/windows) including `windows-direct2d` and `windows-file-dialogs`.
 - [Rust for Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/rust-for-windows): Microsoft's own introduction to using the crate.
 
-### For the directions below
+### For the rendering floor, and the directions below
 
-- **Direct2D:** [Create a simple Direct2D application](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-quickstart).
+- **Direct2D:** [Create a simple Direct2D application](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-quickstart), and [Text Rendering with Direct2D and DirectWrite](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-directwrite) (why the pair, and the layers between them).
 - **DirectWrite:** [Getting Started with DirectWrite](https://learn.microsoft.com/en-us/windows/win32/directwrite/getting-started-with-directwrite), then [Hit Testing on a Text Layout](https://learn.microsoft.com/en-us/windows/win32/directwrite/how-to-perform-hit-testing-on-a-text-layout) (what a caret and a selection are built on).
+- **Device loss:** [D2DERR_RECREATE_TARGET](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-error-handling) — what survives it (layouts) and what does not (targets, brushes).
 - **DPI:** [High DPI Desktop Application Development on Windows](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows), and [Setting the default DPI awareness for a process](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process) for the manifest itself.
 
 ### Books and long-form

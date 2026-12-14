@@ -11,31 +11,39 @@
 // reference into the state held across such a call would be aliased.
 //
 // Rule: owned data crosses every boundary. Each arm copies what it needs out
-// of the state, the borrow ends, and only then may anything that can pump
-// messages run.
+// of the state (the paint arm builds a Frame), the borrow ends, and only
+// then may anything that can pump messages run.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW, CREATESTRUCTW,
     GWLP_USERDATA, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SIZE,
 };
 
+use super::d2d::D2dRenderer;
 use super::paint;
 use crate::app::{self, AppState, Effect};
 
-/// The state pointer parked in the window.
+/// What one window owns: the app state and the renderer that draws it.
+pub(super) struct WindowBundle {
+    pub state: AppState,
+    pub renderer: D2dRenderer,
+}
+
+/// The bundle pointer parked in the window.
 ///
 /// Valid from WM_NCCREATE to WM_NCDESTROY, null outside that. A window's
 /// messages arrive on one thread, so only one call is in progress at a time.
 #[derive(Clone, Copy)]
-struct StatePtr(*mut AppState);
+struct BundlePtr(*mut WindowBundle);
 
-impl StatePtr {
+impl BundlePtr {
     /// [PAIN] #4: an isize claims to be a pointer, and nothing verifies it.
     fn get(hwnd: HWND) -> Self {
         // SAFETY: plain Win32 call.
-        Self(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut AppState)
+        Self(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowBundle)
     }
 
     fn park(self, hwnd: HWND) {
@@ -58,7 +66,7 @@ impl StatePtr {
             return None;
         }
         // SAFETY: non-null, and valid for the lifetime documented above.
-        Some(f(unsafe { &mut *self.0 }))
+        Some(f(unsafe { &mut (*self.0).state }))
     }
 
     /// As `with`, but read-only: for taking a snapshot.
@@ -67,14 +75,14 @@ impl StatePtr {
             return None;
         }
         // SAFETY: as `with`.
-        Some(f(unsafe { &*self.0 }))
+        Some(f(unsafe { &(*self.0).state }))
     }
 }
 
 /// The window procedure: a trampoline around a `Result`-returning body, so
 /// handler code can use `?`.
 ///
-/// SAFETY: must be the WndProc of a window created with a `*mut AppState`
+/// SAFETY: must be the WndProc of a window created with a `*mut WindowBundle`
 /// from `Box::into_raw` as lpParam.
 pub(super) unsafe extern "system" fn wndproc(
     hwnd: HWND,
@@ -88,15 +96,20 @@ pub(super) unsafe extern "system" fn wndproc(
         // [PAIN] #4: lparam points at a CREATESTRUCTW carrying our pointer.
         // SAFETY: Win32 defines lparam as *const CREATESTRUCTW here.
         let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
-        StatePtr(cs.lpCreateParams.cast::<AppState>()).park(hwnd);
+        BundlePtr(cs.lpCreateParams.cast::<WindowBundle>()).park(hwnd);
     }
 
-    // SAFETY: `state` is the pointer parked in `hwnd`.
-    match unsafe { dispatch(hwnd, msg, wparam, lparam, StatePtr::get(hwnd)) } {
+    // SAFETY: `bundle` is the pointer parked in `hwnd`.
+    match unsafe { dispatch(hwnd, msg, wparam, lparam, BundlePtr::get(hwnd)) } {
         Ok(result) => result,
         // A handler error is logged, then given the default handling.
         Err(e) => {
             eprintln!("wndproc error in msg {msg:#x}: {e}");
+            // Repaint failures leave a stale frame; ask for another.
+            if msg == WM_PAINT {
+                // SAFETY: plain Win32 call.
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
             // SAFETY: plain Win32 call.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -105,27 +118,29 @@ pub(super) unsafe extern "system" fn wndproc(
 
 /// Decodes one message, asks the app what it means, and executes the effect.
 ///
-/// SAFETY: `state` must be the pointer parked in `hwnd`.
+/// SAFETY: `bundle` must be the pointer parked in `hwnd`.
 unsafe fn dispatch(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    state: StatePtr,
+    bundle: BundlePtr,
 ) -> windows::core::Result<LRESULT> {
     match msg {
         WM_PAINT => {
-            // An owned snapshot: the borrow ends here, and `paint` then holds
-            // no reference into the state.
-            let frame = state.read(paint::frame);
-            match frame {
-                Some(frame) => paint::paint(hwnd, &frame)?,
-                // No state yet. The region is still validated, or WM_PAINT
-                // repeats forever.
-                None => {
-                    // SAFETY: plain Win32 call.
-                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-                }
+            // An owned snapshot: the borrow ends here, and nothing below
+            // holds a reference into the state.
+            let frame = bundle.read(paint::frame);
+            if let Some(frame) = frame {
+                // SAFETY: `bundle` is parked and non-null (a Frame came out).
+                let b = unsafe { &mut *bundle.0 };
+                paint::layout(&mut b.renderer, hwnd, &frame)?;
+                paint::draw(&mut b.renderer, hwnd, &frame)?;
+            } else {
+                // No bundle yet. The region is still validated, or WM_PAINT
+                // repeats forever ([PAIN] #12).
+                // SAFETY: plain Win32 call.
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             Ok(LRESULT(0))
         }
@@ -134,8 +149,14 @@ unsafe fn dispatch(
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            let effect = state.with(|s| app::handle_resize(s, width, height));
+            let effect = bundle.with(|s| app::handle_resize(s, width, height));
             execute(hwnd, effect.unwrap_or(Effect::Nothing));
+            // The render target resizes in pixels; the app reasons in DIPs.
+            if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
+                // SAFETY: `bundle` is parked (the handler above just ran).
+                let b = unsafe { &mut *bundle.0 };
+                b.renderer.resize(px)?;
+            }
             Ok(LRESULT(0))
         }
 
@@ -144,7 +165,7 @@ unsafe fn dispatch(
             // (negative across monitors); WM_SIZE's are not.
             let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let effect = state.with(|s| app::handle_click(s, x, y));
+            let effect = bundle.with(|s| app::handle_click(s, x, y));
             execute(hwnd, effect.unwrap_or(Effect::Nothing));
             Ok(LRESULT(0))
         }
@@ -158,14 +179,14 @@ unsafe fn dispatch(
         }
 
         // The last message. Messages can arrive after WM_DESTROY, so the
-        // state is freed here.
+        // bundle is freed here.
         WM_NCDESTROY => {
-            if !state.is_null() {
+            if !bundle.is_null() {
                 // SAFETY: from Box::into_raw in `run`; freed once, because the
                 // slot is cleared below; not aliased, because nothing borrows it.
-                drop(unsafe { Box::from_raw(state.0) });
+                drop(unsafe { Box::from_raw(bundle.0) });
                 // A late message now finds null, not freed memory.
-                StatePtr::unpark(hwnd);
+                BundlePtr::unpark(hwnd);
             }
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
@@ -177,6 +198,11 @@ unsafe fn dispatch(
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
     }
+}
+
+/// A size with no zero dimension (a minimized window has nothing to resize).
+fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
+    (size.width > 0 && size.height > 0).then_some(size)
 }
 
 /// The only place an effect becomes a Win32 call.

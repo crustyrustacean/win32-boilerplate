@@ -1,6 +1,6 @@
 [package]
 name = "win32-boilerplate"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [[bin]]
@@ -8,7 +8,9 @@ name = "win32-boilerplate"
 path = "src/bin/main.rs"
 
 [dependencies]
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+# `Vector2` for DrawTextLayout origins. Versioned with the `windows` crate.
+windows-numerics = "0.101"
 
 [profile.release]
 # A GUI app's time goes to the OS and the GPU, not to this crate's code, so

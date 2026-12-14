@@ -10,8 +10,8 @@
 // Each feature costs compile time.
 
 mod airlock;
+mod d2d;
 mod paint;
-mod wrappers;
 
 use windows::core::{HSTRING, Result, w};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -19,14 +19,22 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW, WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW, WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use crate::app::AppState;
+use airlock::WindowBundle;
+use d2d::D2dRenderer;
 
-/// Creates one window that owns `state`, and pumps messages until the app
-/// quits.
+/// Creates one window that owns `state` (and its renderer), and pumps
+/// messages until the app quits.
 pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> {
+    // The renderer is device-independent until first paint: factories and
+    // text format here, render target only once there is a window to bind
+    // one to.
+    let renderer = D2dRenderer::new()?;
+
     // SAFETY: plain Win32 calls with checked arguments.
     unsafe {
         // [PAIN] #8: GetModuleHandleW(None) is "my own exe".
@@ -51,8 +59,9 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
         };
         RegisterClassExW(&wcex);
 
-        // Box the state and pass the raw pointer. It comes back in
-        // WM_NCCREATE, which parks it.
+        // Box the bundle — state plus its renderer — and pass the raw
+        // pointer. It comes back in WM_NCCREATE, which parks it.
+        let bundle = Box::new(WindowBundle { state, renderer });
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class_name,
@@ -65,7 +74,7 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
             None,
             None,
             Some(hinstance.into()),
-            Some(Box::into_raw(Box::new(state)).cast()),
+            Some(Box::into_raw(bundle).cast()),
         )?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);

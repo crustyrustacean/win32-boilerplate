@@ -1,0 +1,341 @@
+// src/win/d2d.rs
+//
+// The rendering floor: Direct2D draws the pixels, DirectWrite shapes and
+// measures the text.
+//
+// Two resource lifetimes, and the module is organised around them:
+//
+// - Device-independent (the factories, the text format, every text layout):
+//   created once, live for the process. A layout survives device loss —
+//   which is why the object retained by `layout()` is the upgrade hook:
+//   caret placement, selection rectangles, hit-testing and scroll math are
+//   all queries against it (HitTestPoint, HitTestTextPosition,
+//   HitTestTextRange, GetMetrics). See the tests at the bottom.
+//
+// - Device-dependent (the render target, its brushes): destroyed when the
+//   GPU device is lost — a fullscreen mode switch, a driver reset, a remote
+//   session change. Held in an Option and rebuilt on demand. Unlike GDI,
+//   brushes are created once and reused across frames; the per-paint brush
+//   was the GDI habit (former [PAIN] #7, `AutoBrush`), and it is wrong here.
+//
+// Coordinates are DIPs (1/96 inch), f32. The window hands us pixels
+// (WM_SIZE, client rects); this module converts once, through the render
+// target's DPI, and everything downstream is DIPs.
+
+use windows::core::{Result, w};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL,
+};
+use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows_numerics::Vector2;
+
+use crate::app;
+
+const MARGIN: f32 = 16.0;
+const HEADER_HEIGHT: f32 = 60.0;
+const HEADER_TOP: f32 = 14.0;
+const MARKER_RADIUS: f32 = 12.0;
+const FONT_SIZE: f32 = 18.0;
+
+// D2D colors are sRGB floats, RGBA — not GDI's BGR COLORREF. Nothing in the
+// type says so; the names have to. (Former [PAIN] #5, retired with GDI.)
+const PAPER: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.94, g: 0.94, b: 0.94, a: 1.0 };
+const HEADER: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.13, g: 0.63, b: 0.91, a: 1.0 };
+const MARKER: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.00, g: 0.84, b: 0.00, a: 1.0 };
+const INK: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+
+/// What one frame draws, copied out of the app state. Painting uses only
+/// this, so it holds no reference into the state (the reentrancy rule).
+pub(super) struct Frame {
+    /// Wide string: DirectWrite layouts take UTF-16.
+    header_text: Vec<u16>,
+    last_click: Option<(i32, i32)>,
+}
+
+/// Snapshots the state. Called inside a short borrow; borrows nothing.
+pub(super) fn frame(state: &app::AppState) -> Frame {
+    Frame {
+        header_text: app::header_text(state).encode_utf16().collect(),
+        last_click: state.last_click,
+    }
+}
+
+/// The rendering floor: what the window is drawn with.
+///
+/// Create once in `new()`, keep for the window's life.
+pub(super) struct D2dRenderer {
+    // Device-independent: these live forever.
+    d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    text_format: IDWriteTextFormat,
+    // Device-dependent: dies with the GPU device, rebuilt on demand.
+    target: Option<Target>,
+    /// The laid-out text of the last frame. Device-independent, so it
+    /// survives target recreation. The upgrade surface for an app: queries
+    /// against this object are how a caret or a selection gets built.
+    layout: Option<IDWriteTextLayout>,
+}
+
+// Brushes are created from the target and die with it.
+struct Target {
+    rt: ID2D1HwndRenderTarget,
+    header: ID2D1SolidColorBrush,
+    body: ID2D1SolidColorBrush,
+    marker: ID2D1SolidColorBrush,
+    ink: ID2D1SolidColorBrush,
+}
+
+impl D2dRenderer {
+    /// Creates the device-independent half. No window involved.
+    pub(super) fn new() -> Result<Self> {
+        // SAFETY: plain COM factory calls; the generic picks the type.
+        let d2d = unsafe {
+            D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?
+        };
+        let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)? };
+        let text_format = make_text_format(&dwrite)?;
+        Ok(Self { d2d, dwrite, text_format, target: None, layout: None })
+    }
+
+    /// DIPs per inch: the target's if one exists, else the system default.
+    pub(super) fn dpi(&self) -> (f32, f32) {
+        match &self.target {
+            Some(t) => {
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                // SAFETY: out-pointers to initialized locals.
+                unsafe { t.rt.GetDpi(&mut x, &mut y) };
+                (x, y)
+            }
+            None => (96.0, 96.0),
+        }
+    }
+
+    /// (Re)creates the device-dependent half for `hwnd` at `pixels` size.
+    fn create_target(&mut self, hwnd: HWND, pixels: D2D_SIZE_U) -> Result<()> {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE, // the window is opaque
+            },
+            // 0.0 adopts the system DPI; the target owns DIP<->pixel after.
+            dpiX: 0.0,
+            dpiY: 0.0,
+            usage: Default::default(),
+            minLevel: Default::default(),
+        };
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd,
+            pixelSize: pixels,
+            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+        };
+        // SAFETY: plain D2D call; hwnd live, props initialized.
+        let rt = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)? };
+        let brush = |c: D2D1_COLOR_F| -> Result<ID2D1SolidColorBrush> {
+            // SAFETY: rt is live; None properties means defaults.
+            unsafe { rt.CreateSolidColorBrush(&c, None) }
+        };
+        self.target = Some(Target {
+            header: brush(HEADER)?,
+            body: brush(PAPER)?,
+            marker: brush(MARKER)?,
+            ink: brush(INK)?,
+            rt,
+        });
+        Ok(())
+    }
+
+    /// Sizes the render target in pixels. Called from WM_SIZE.
+    pub(super) fn resize(&mut self, pixels: D2D_SIZE_U) -> Result<()> {
+        if let Some(t) = &self.target {
+            // SAFETY: plain D2D call on a live target.
+            unsafe { t.rt.Resize(&pixels)? };
+        }
+        Ok(())
+    }
+
+    /// Lays out the frame's text. Device-independent: runs before any
+    /// target exists and survives its loss. Retained until the next call;
+    /// queries against it are the upgrade surface (see the tests).
+    pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
+        let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
+        let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
+        // SAFETY: plain DWrite call; factory and format are live.
+        self.layout = Some(unsafe {
+            self.dwrite
+                .CreateTextLayout(&frame.header_text, &self.text_format, text_w, text_h)?
+        });
+        Ok(())
+    }
+
+    /// Presents one frame. Call only from WM_PAINT.
+    ///
+    /// Every fallible call runs before BeginDraw: once drawing starts, the
+    /// frame must reach ValidateRect and EndDraw — an early return between
+    /// them leaves the update region unvalidated and WM_PAINT repeats
+    /// forever. ([PAIN] #12, the D2D edition of the GDI trap: GDI's
+    /// BeginPaint/EndPaint validated for you; Draw does not.)
+    pub(super) fn draw(&mut self, hwnd: HWND, frame: &Frame) -> Result<()> {
+        let Some(pixels) = client_px(hwnd)? else { return Ok(()) };
+        if self.target.is_none() {
+            self.create_target(hwnd, pixels)?;
+        }
+        let layout = self
+            .layout
+            .as_ref()
+            .expect("layout() runs before draw()");
+        // SAFETY: the target was just ensured above.
+        let target = self.target.as_ref().unwrap();
+
+        // Nothing from here to EndDraw may return early. ([PAIN] #12.)
+        // SAFETY: target, brushes and layout are live.
+        unsafe {
+            target.rt.BeginDraw();
+            target.rt.Clear(Some(&PAPER));
+            target.rt.FillRectangle(
+                &D2D_RECT_F { left: 0.0, top: 0.0, right: f32::MAX, bottom: HEADER_HEIGHT },
+                &target.header,
+            );
+            target.rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: HEADER_HEIGHT,
+                    right: f32::MAX,
+                    bottom: f32::MAX,
+                },
+                &target.body,
+            );
+            target.rt.DrawTextLayout(
+                Vector2 { x: MARGIN, y: HEADER_TOP },
+                layout,
+                &target.ink,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+
+            // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels, and
+            // the marker must sit where the click happened on any DPI.
+            if let Some((x, y)) = frame.last_click {
+                let scale = 96.0 / self.dpi().0;
+                let (x, y, r) = (x as f32 * scale, y as f32 * scale + HEADER_HEIGHT, MARKER_RADIUS);
+                target.rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: x - r,
+                        top: y - r,
+                        right: x + r,
+                        bottom: y + r,
+                    },
+                    &target.marker,
+                );
+            }
+
+            // Unlike GDI's BeginPaint/EndPaint, BeginDraw/EndDraw do NOT
+            // validate the update region. [PAIN] #12: without this, the
+            // window repaints forever, about ninety times a second.
+            let _ = ValidateRect(Some(hwnd), None);
+
+            // EndDraw flushes the frame and reports device loss.
+            if let Err(e) = target.rt.EndDraw(None, None) {
+                if e.code() == D2DERR_RECREATE_TARGET {
+                    // The device is gone: everything device-dependent is
+                    // garbage. Drop it and report; the airlock invalidates
+                    // and the next frame rebuilds (see wndproc, WM_PAINT).
+                    self.target = None;
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the device-dependent half after device loss.
+    pub(super) fn recreate(&mut self, hwnd: HWND) -> Result<()> {
+        let Some(pixels) = client_px(hwnd)? else { return Ok(()) };
+        self.target = None;
+        self.create_target(hwnd, pixels)
+    }
+}
+
+fn make_text_format(dwrite: &IDWriteFactory) -> Result<IDWriteTextFormat> {
+    // SAFETY: plain DWrite call; None = the system font collection.
+    unsafe {
+        dwrite.CreateTextFormat(
+            w!("Segoe UI"),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            FONT_SIZE,
+            w!("en-us"),
+        )
+    }
+}
+
+/// The client area in pixels, or None when there is nothing to draw
+/// (the window is minimized).
+fn client_px(hwnd: HWND) -> Result<Option<D2D_SIZE_U>> {
+    let mut rect = RECT::default();
+    // SAFETY: out-pointer to an initialized local.
+    unsafe { GetClientRect(hwnd, &mut rect)? };
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if w <= 0 || h <= 0 {
+        return Ok(None);
+    }
+    Ok(Some(D2D_SIZE_U { width: w as u32, height: h as u32 }))
+}
+
+#[cfg(test)]
+mod tests {
+    // These run headless: the factories and text layouts need no window.
+    // Only the render target does, and it is never created in tests.
+
+    use super::*;
+    use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+
+    #[test]
+    fn the_renderer_starts_without_a_target_or_layout() {
+        let r = D2dRenderer::new().expect("D2D and DWrite factories");
+        assert!(r.target.is_none());
+        assert!(r.layout.is_none());
+        assert_eq!(r.dpi(), (96.0, 96.0)); // no target: the system default
+    }
+
+    #[test]
+    fn a_layout_is_built_without_a_target() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None };
+        r.layout(&f, 300.0, 300.0).expect("layout");
+        assert!(r.layout.is_some());
+    }
+
+    /// The upgrade hook, demonstrated: geometry off the retained layout,
+    /// no window in sight. This is how a caret or a scrollbar gets built.
+    #[test]
+    fn the_retained_layout_reports_its_geometry() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = Frame {
+            header_text: "the quick brown fox".encode_utf16().collect(),
+            last_click: None,
+        };
+        r.layout(&f, 120.0, 300.0).expect("layout"); // narrow enough to wrap
+        let layout = r.layout.as_ref().unwrap();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out-pointer to an initialized local.
+        let _ = unsafe { layout.GetMetrics(&mut metrics) };
+        assert!(metrics.width > 0.0);
+        assert!(metrics.height > FONT_SIZE, "wrapped to more than one line");
+    }
+}
