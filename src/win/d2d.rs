@@ -1,7 +1,23 @@
 // src/win/d2d.rs
 //
-// The rendering floor: Direct2D draws the pixels, DirectWrite shapes and
-// measures the text.
+// Sub-system: the rendering floor. Direct2D draws the pixels, DirectWrite
+// shapes and measures the text. Declared: the lowest this crate goes to put
+// pixels on screen; below it sits D3D/DirectComposition, and only a [PAIN]
+// justifies descending.
+//
+// Public API, in full - and the order it is called in (the pipeline lives
+// in win/paint.rs):
+//
+//   new()                    once, before the window exists
+//   layout(frame, w, h)      before draw(); device-independent
+//   draw(hwnd, frame)        from WM_PAINT only
+//   resize(D2D_SIZE_U)       from WM_SIZE, pixels
+//   dpi()                    any time after new()
+//   recreate(hwnd)           after device loss; paint::draw retries once
+//
+// Two resource lifetimes, and every field below belongs to one of them.
+// (`Frame` is also defined here, because the renderer defines what a
+// renderer can draw; win/paint.rs builds it from AppState.)
 //
 // Two resource lifetimes, and the module is organised around them:
 //
@@ -189,6 +205,11 @@ impl D2dRenderer {
     /// them leaves the update region unvalidated and WM_PAINT repeats
     /// forever. ([PAIN] #12, the D2D edition of the GDI trap: GDI's
     /// BeginPaint/EndPaint validated for you; Draw does not.)
+    ///
+    /// On `D2DERR_RECREATE_TARGET` the device-dependent half is dropped and
+    /// the error returned; the caller (win/paint.rs) rebuilds via
+    /// [`Self::recreate`] and retries once. The retained layout
+    /// ([`Self::layout`]) is device-independent and survives all of this.
     pub(super) fn draw(&mut self, hwnd: HWND, frame: &Frame) -> Result<()> {
         let Some(pixels) = client_px(hwnd)? else { return Ok(()) };
         if self.target.is_none() {

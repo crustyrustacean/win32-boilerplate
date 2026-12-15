@@ -1,7 +1,18 @@
 // src/win/mod.rs
 //
-// The floor: the only directory that names windows::Win32. Raw, `unsafe`,
-// C rules.
+// Sub-system: the windowing floor. The only directory that names
+// windows::Win32; raw, `unsafe`, C rules.
+//
+// What it owns: the window class, the HWND, the message loop, and the
+// lifetime of the `WindowBundle` (app state + renderer) the window carries.
+//
+// Public API, in full: [`run`]. Create the state, call `run`, block until
+// the user closes the window. Everything below `win/` is called BY the OS;
+// nothing else in the crate calls into it.
+//
+// The lifecycle contract, in one line: park at `WM_NCCREATE`
+// (win/airlock.rs), use from every message between, free at `WM_NCDESTROY`
+// - never `WM_DESTROY`, which is not the last message (see README, Traps).
 //
 // [PAIN] #1: the `windows` crate is feature-gated by Win32 namespace. A
 // missing feature gives an "unresolved import" error that does not name the
@@ -29,6 +40,17 @@ use d2d::D2dRenderer;
 
 /// Creates one window that owns `state` (and its renderer), and pumps
 /// messages until the app quits.
+///
+/// Blocks the calling thread for the life of the window - the message loop
+/// IS the app's main loop; there is no async runtime here. On return, the
+/// window is destroyed, the bundle freed, and `WM_QUIT` received
+/// (\[PAIN\] #10: the loop, `WM_QUIT`, and `WM_DESTROY`'s `PostQuitMessage`
+/// must all agree; \[PAIN\] #11: the loop breaks on `<= 0`, because
+/// `GetMessageW` returns -1 on error).
+///
+/// One window per call, and the call does not return while it lives. To
+/// change what the app IS, change `app.rs`; to change how it is DRIVEN,
+/// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
 pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> {
     // The renderer is device-independent until first paint: factories and
     // text format here, render target only once there is a window to bind

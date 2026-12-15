@@ -1,25 +1,46 @@
 // src/app.rs
 //
-// The app layer: what the program is. It cannot name a Win32 type (the next
-// line forbids it), so all of it runs in `cargo test` with no window.
+// Sub-system: the app. What the program IS, as opposed to how it is drawn or
+// driven: the state and the rules for changing it. It cannot name a Win32
+// type (the next line forbids it), so all of it runs in `cargo test` with no
+// window - the reason for the layer.
 //
-// Handlers take `&mut AppState` and return an `Effect`: what should happen,
-// not how. src/win/ executes effects.
+// Public API, in full:
+//
+// - [`AppState`]     the state; the window is a pure function of it
+// - [`Effect`]       what a handler asks the floor to do
+// - [`handle_resize`]  the window was resized (pixels)
+// - [`handle_click`]   the user clicked (client pixels)
+// - [`header_text`]    the text the header strip shows
+//
+// Contract for every handler: take `&mut AppState`, return an `Effect` -
+// what should happen, never how. `src/win/` decides how.
+//
+// To add state: a field on [`AppState`], a rule as a function here with a
+// test, and if it must reach the screen, a field on `Frame` (win/paint.rs)
+// drawn in win/d2d.rs. Nothing else changes.
 
 #![forbid(unsafe_code)]
 
-/// The window is a pure function of this.
+/// The state of the app, as distinct from the state of the window: no
+/// handles, no pixels, no windowing types. Every field is data a test can
+/// construct and inspect.
+///
+/// The window is a pure function of this: `WM_PAINT` renders from it and
+/// nothing else, and no handler ever draws in response to input - handlers
+/// mutate this and return an [`Effect`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AppState {
     /// Clicks so far.
     pub clicks: u32,
     /// Last click, in client pixels. `None` until the first.
     pub last_click: Option<(i32, i32)>,
-    /// Client size, kept current on resize.
+    /// Client size in pixels, kept current on resize.
     pub size: (u32, u32),
 }
 
-/// What a handler asks the floor to do.
+/// What a handler asks the floor to do: an intention, not an action. The
+/// floor (win/airlock.rs) is the only code that turns one into a Win32 call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Repaint.
@@ -28,21 +49,31 @@ pub enum Effect {
     Nothing,
 }
 
-/// Resized to `width` x `height` pixels.
+/// The window was resized to `width` x `height` pixels.
+///
+/// Records the size and asks for no repaint: the window class carries
+/// `CS_HREDRAW | CS_VREDRAW`, so the OS invalidates on resize itself.
 pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effect {
     s.size = (width, height);
     // The window class repaints on resize (CS_HREDRAW | CS_VREDRAW).
     Effect::Nothing
 }
 
-/// Clicked at (`x`, `y`), in client pixels.
+/// The user clicked at (`x`, `y`), in client pixels, negative across
+/// monitors.
+///
+/// Counts the click, remembers where, and asks for a repaint - the window
+/// is a pure function of [`AppState`], so the marker appears on the next
+/// `WM_PAINT`, not during this call.
 pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
     s.clicks += 1;
     s.last_click = Some((x, y));
     Effect::Repaint
 }
 
-/// The text in the header strip.
+/// The text in the header strip. A pure function of the state: the floor
+/// snapshots it into the frame, so no borrow of `AppState` ever crosses a
+/// draw call.
 pub fn header_text(s: &AppState) -> String {
     format!("Native Win32 from Rust \u{2014} clicks: {}", s.clicks)
 }

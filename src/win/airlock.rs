@@ -1,6 +1,24 @@
 // src/win/airlock.rs
 //
-// The window procedure: the one place the OS calls back into the app.
+// Sub-system: the message boundary. The window procedure - the one place
+// the OS calls back into the app - and the effects engine.
+//
+// Public API, as seen by the OS: [`wndproc`]. As seen by this crate:
+// [`WindowBundle`], the pair (app state + renderer) a window owns, and
+// `execute`, the ONLY place an [`Effect`] becomes a Win32 call.
+//
+// The contract every arm must keep:
+//
+// 1. Decode the message's `wparam`/`lparam` (their layout is per-message;
+//    [PAIN] #4-style bit work stays inside this file).
+// 2. Ask the app: one call into `app`, the borrow ended by the time the
+//    arm proceeds. Owned data crosses every boundary - the paint arm
+//    snapshots a `Frame` rather than holding a reference.
+// 3. Execute the `Effect` here, and return the `LRESULT` the message
+//    contract demands. Unknown messages MUST fall through to
+//    `DefWindowProcW`, or the window misbehaves in ways unrelated to this
+//    app (a constant that failed to import matches as a binding and
+//    swallows every message - README, Traps).
 //
 // [PAIN] #2: WndProc has no `self`. It is a bare C callback with no captured
 // state, so the state is boxed, passed to CreateWindowExW as a pointer, and
@@ -8,11 +26,8 @@
 //
 // [PAIN] #3: WndProc is reentrant. Calls such as MessageBox, menu tracking
 // and window dragging pump messages and re-enter it on the same stack. A
-// reference into the state held across such a call would be aliased.
-//
-// Rule: owned data crosses every boundary. Each arm copies what it needs out
-// of the state (the paint arm builds a Frame), the borrow ends, and only
-// then may anything that can pump messages run.
+// reference into the state held across such a call would be aliased; hence
+// rule 2 above.
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
@@ -27,12 +42,15 @@ use super::paint;
 use crate::app::{self, AppState, Effect};
 
 /// What one window owns: the app state and the renderer that draws it.
+///
+/// Parked in the window's GWLP_USERDATA slot from `WM_NCCREATE` to
+/// `WM_NCDESTROY`; every dereference in this file is justified by that.
 pub(super) struct WindowBundle {
     pub state: AppState,
     pub renderer: D2dRenderer,
 }
 
-/// The bundle pointer parked in the window.
+/// The bundle pointer parked in the window, recovered per message.
 ///
 /// Valid from WM_NCCREATE to WM_NCDESTROY, null outside that. A window's
 /// messages arrive on one thread, so only one call is in progress at a time.
@@ -205,7 +223,9 @@ fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
     (size.width > 0 && size.height > 0).then_some(size)
 }
 
-/// The only place an effect becomes a Win32 call.
+/// The only place an [`Effect`] becomes a Win32 call: the effects engine.
+/// Every arm above funnels through here, so adding an effect variant means
+/// exactly one new arm below and a rule (with a test) in `app.rs`.
 fn execute(hwnd: HWND, effect: Effect) {
     match effect {
         // Through the queue, never UpdateWindow: that paints now, on this

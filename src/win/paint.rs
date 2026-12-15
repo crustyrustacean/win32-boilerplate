@@ -1,8 +1,16 @@
 // src/win/paint.rs
 //
-// The WM_PAINT contract: build an owned Frame from the state, lay out its
-// text, draw. The renderer owns how; this module owns the order, and the
-// order is the contract ([PAIN] #12 — see d2d.rs).
+// Sub-system: the paint pipeline. The WM_PAINT contract, as a sequence:
+//
+//   frame()   - snapshot the app state into an owned `Frame`
+//               (the reentrancy rule in data form: no reference into
+//               AppState survives this call)
+//   layout()  - build the retained IDWriteTextLayout for the frame's text
+//               (device-independent: no window or GPU involved)
+//   draw()    - present the frame; recover device loss here, once
+//
+// The renderer (win/d2d.rs) owns HOW; this module owns the ORDER, and the
+// order is the contract ([PAIN] #12 - see d2d.rs).
 
 use windows::core::Result;
 use windows::Win32::Foundation::HWND;
@@ -13,7 +21,7 @@ use super::d2d::{self, D2dRenderer};
 pub(super) use d2d::{frame, Frame};
 
 /// Lays out the frame. The layout is retained by the renderer — it is the
-/// upgrade surface for caret and selection queries.
+/// upgrade surface for caret and selection queries (see [`super::d2d`]).
 pub(super) fn layout(r: &mut D2dRenderer, hwnd: HWND, frame: &Frame) -> Result<()> {
     let (dpi_x, dpi_y) = r.dpi();
     let Some((w, h)) = client_dip(hwnd, dpi_x, dpi_y)? else {
