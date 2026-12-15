@@ -205,9 +205,9 @@ Two Win32 facts, each a [PAIN]:
   concrete case of the reentrancy rule. `WndProc` re-enters while it is
   up, so nothing may borrow the state across `choose`.
 
-Deferred, deliberately: the unsaved-changes prompt on New/Open/Exit (the
-error sub-system below is how it lands), BOM and CRLF handling, and the
-COM `IFileOpenDialog` with its nicer boxes.
+Deferred, deliberately: BOM and CRLF handling, and the COM
+`IFileOpenDialog` with its nicer boxes. The unsaved-changes prompt is
+done - see the error sub-system below.
 
 ---
 
@@ -249,7 +249,31 @@ was written about. The design is safe by construction: the effect is
 owned data, the handler's borrow ended before `execute` ran, and
 `message.rs` never touches the bundle. A future Yes/No prompt returns its
 answer as owned data too — never a callback into the state — which is
-exactly how the unsaved-changes prompt will land.
+exactly how the unsaved-changes prompt landed.
+
+### Questions are `AppError`s too
+
+The unsaved-changes prompt is the error sub-system with one more
+severity. A question is still a message the app words, so it is still an
+owned `AppError` - `Severity::Question`, with a `Question::YesNo` shape
+so the *buttons* are app data like the wording. The floor's `ask`
+returns which button; the app decides what it means.
+
+The choreography, for New / Open / close alike, is one function in the
+airlock (`may_discard`) asking one pure function in the app:
+
+```
+discard_verdict(&mut state, Pending::New) -> Proceed | Refused | Ask(question)
+   Proceed: nothing stands in the way; the caller just does it
+   Refused: a question is ALREADY pending - ignore this request
+   Ask:     show the box, then handle_consent(state, Proceed|Cancel)
+```
+
+`Pending` lives on the state, not in the floor: the answer is matched
+against the app's own memory, and - because the verdict records the
+intent *before* the box appears - a second request arriving through the
+pumped message loop is refused. That is [PAIN] #27, and it is a test,
+not a promise.
 
 ---
 
@@ -430,6 +454,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 24 | The body arrives in chunks: `QueryDataAvailable` then `ReadData`, until zero. Read once and the body is silently truncated | `win/http.rs` | **fixed** (the loop) |
 | 25 | The status code comes back from `WinHttpQueryHeaders` as a WIDE STRING in bytes - and the crate ships only the string flag, not `_NUMBER`. A `u32` buffer is `ERROR_INSUFFICIENT_BUFFER` | `win/http.rs` | **fixed** (size query, fill, parse - found by the hand-run smoke test) |
 | 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
+| 27 | A message box is modal, but it is not *blocking* for the window: it pumps messages, so the menu works while the "save changes?" box is up. A second New/Open/close arriving then would show a second box, and two answers land on one document | `app.rs`, `win/airlock.rs` | **fixed by rule** (`discard_verdict` refuses any request while one is pending - the FIRST question wins; `pending` is app state, so the rule is a windowless test) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit

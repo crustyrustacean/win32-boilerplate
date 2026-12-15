@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
-    CREATESTRUCTW, GWLP_USERDATA, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE,
+    CREATESTRUCTW, GWLP_USERDATA, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE,
     WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
@@ -235,23 +235,31 @@ unsafe fn dispatch(
             let id = (wparam.0 & 0xFFFF) as u16;
             match app::command(id) {
                 Some(Command::Exit) => {
-                    // The X button and Alt+F4 take this same path below
-                    // (WM_CLOSE); the menu just gets there by name.
-                    // SAFETY: plain Win32 call.
-                    unsafe { DestroyWindow(hwnd)? };
+                    // Same path as the X button and Alt+F4 (WM_CLOSE);
+                    // the menu just gets there by name.
+                    close(hwnd, bundle)?;
                 }
-                Some(Command::Open) => execute(hwnd, open_file(hwnd, bundle)?),
+                Some(Command::Open) => {
+                    if may_discard(hwnd, bundle, app::Pending::Open) {
+                        execute(hwnd, open_file(hwnd, bundle)?);
+                    }
+                }
                 Some(Command::Save) => execute(hwnd, save_file(hwnd, bundle)?),
                 Some(Command::Fetch) => {
                     // The app owns the one-at-a-time rule (handle_fetch).
                     let effect = bundle.with(|s| app::handle_command(s, Command::Fetch));
                     execute(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
-                Some(command) => {
-                    let effect = bundle.with(|s| app::handle_command(s, command));
+                Some(Command::New) if may_discard(hwnd, bundle, app::Pending::New) => {
+                    let effect = bundle.with(|s| app::handle_command(s, Command::New));
                     execute(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
-                None => {
+                // Every Command is handled by name above. This arm is for
+                // `None` (an id from some other source) and must exist as
+                // a wildcard; a command added to app::MENU without an arm
+                // lands here and falls through - which does nothing, so
+                // the menu item is the tell that an arm is missing.
+                _ => {
                     // Not ours: an id from some other source. Fall through.
                 }
             }
@@ -281,6 +289,13 @@ unsafe fn dispatch(
         }
 
         // Only the app posts WM_QUIT. DefWindowProcW never does.
+        // The X button or Alt+F4. The app decides whether a dirty document
+        // stands in the way (same path as File > Exit).
+        WM_CLOSE => {
+            close(hwnd, bundle)?;
+            Ok(LRESULT(0))
+        }
+
         WM_DESTROY => {
             // SAFETY: plain Win32 call.
             unsafe { PostQuitMessage(0) };
@@ -333,6 +348,46 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
 /// ([PAIN] #20), so no borrow of the bundle may be alive while it is up.
 /// Everything the dialog needs is copied out first; the bundle is touched
 /// again only after the dialog has returned.
+/// Whether the way is clear to discard the document for `intent`.
+///
+/// The app decides (`discard_verdict`); if it wants a question asked,
+/// this asks it and reports the answer back (`handle_consent`). Returns
+/// true when the caller should go ahead with what it was doing.
+///
+/// [PAIN] #21: MessageBoxW pumps messages, so a second request can arrive
+/// while the box is up - File > New while the "save changes?" box for a
+/// close is showing, say. Nothing is borrowed across `ask` (the question
+/// is owned data), and the app refuses the second request because the
+/// verdict put the intent on record (`pending`) BEFORE the box appeared.
+/// Two boxes answered for one document is the bug this prevents.
+fn may_discard(hwnd: HWND, bundle: BundlePtr, intent: app::Pending) -> bool {
+    let verdict = bundle.with(|s| app::discard_verdict(s, intent)).unwrap_or(app::Verdict::Refused);
+    match verdict {
+        app::Verdict::Proceed => true,
+        app::Verdict::Refused => false,
+        app::Verdict::Ask(question) => {
+            let consent = match message::ask(hwnd, &question) {
+                message::Answer::Yes => app::Consent::Proceed,
+                message::Answer::No => app::Consent::Cancel,
+            };
+            matches!(
+                bundle.with(|s| app::handle_consent(s, consent)),
+                Some(app::ConsentOutcome::Proceed)
+            )
+        }
+    }
+}
+
+/// Close the window (X, Alt+F4, File > Exit), asking first if the app
+/// wants to.
+fn close(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<()> {
+    if may_discard(hwnd, bundle, app::Pending::Close) {
+        // SAFETY: plain Win32 call.
+        unsafe { DestroyWindow(hwnd)? };
+    }
+    Ok(())
+}
+
 fn open_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
     // Owned copy; the borrow ends here.
     let current = bundle.read(|s| s.doc.path.clone()).flatten();

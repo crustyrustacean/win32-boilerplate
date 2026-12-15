@@ -165,6 +165,8 @@ pub enum Severity {
     Error,
     /// Something might be wrong; the user decides.
     Warning,
+    /// The app needs an answer before it can continue.
+    Question,
 }
 
 /// A message for the user, as data: everything the floor needs to show a
@@ -177,6 +179,23 @@ pub struct AppError {
     pub message: String,
     /// Drives the icon.
     pub severity: Severity,
+    /// For a [`Severity::Question`]: which buttons. The app picks them
+    /// so the wording AND the choices are testable in one place.
+    pub question: Option<Question>,
+}
+
+/// A question's shape, as the app specifies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// Two buttons: do it, or back out.
+    YesNo,
+}
+
+impl AppError {
+    /// An error, which only acknowledges.
+    pub fn error(title: &str, message: String) -> Self {
+        Self { title: title.to_owned(), message, severity: Severity::Error, question: None }
+    }
 }
 
 /// What went wrong, in the app's vocabulary. The floor's job is to
@@ -199,6 +218,12 @@ pub enum Incident {
     },
     /// A fetch failed: the URL would not parse, the connection failed,
     /// the server said no, or the body was not text.
+    /// A dirty document is about to be discarded, and the user has not
+    /// said whether that is fine.
+    UnsavedChanges {
+        /// What to call the document ("Untitled", or its file name).
+        name: String,
+    },
     FetchFailed {
         /// The URL, for the message.
         url: String,
@@ -216,27 +241,33 @@ pub enum Incident {
 /// word.
 pub fn describe(incident: &Incident) -> AppError {
     if let Incident::FetchFailed { url, reason } = incident {
+        return AppError::error("Fetch", format!("Could not fetch {url}: {reason}."));
+    }
+    if let Incident::UnsavedChanges { name } = incident {
         return AppError {
-            title: "Fetch".to_owned(),
-            message: format!("Could not fetch {url}: {reason}."),
-            severity: Severity::Error,
+            title: "Unsaved changes".to_owned(),
+            message: format!("Save changes to {name} before closing?"),
+            severity: Severity::Question,
+            // Worded so that Yes = "discard" is unambiguous in the
+            // wording; the app's Proceed is the user's Yes. (A real
+            // Yes/No/Cancel triad is the next step; two buttons close
+            // the hole.)
+            question: Some(Question::YesNo),
         };
     }
     let (title, verb, path, kind) = match incident {
         Incident::OpenFailed { path, kind } => ("Open", "open", path, *kind),
         Incident::SaveFailed { path, kind } => ("Save", "save", path, *kind),
-        Incident::FetchFailed { .. } => unreachable!("handled above"),
+        Incident::UnsavedChanges { .. } | Incident::FetchFailed { .. } => {
+            unreachable!("handled above")
+        }
     };
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
     let writing = matches!(incident, Incident::SaveFailed { .. });
-    AppError {
-        title: title.to_owned(),
-        message: format!("Could not {verb} {name}: {}.", reason_for(kind, writing)),
-        severity: Severity::Error,
-    }
+    AppError::error(title, format!("Could not {verb} {name}: {}.", reason_for(kind, writing)))
 }
 
 /// The reason in the user's terms. `writing` selects the phrasing when one
@@ -426,6 +457,22 @@ pub struct AppState {
     pub doc: Doc,
     /// A fetch is in flight. The window is a pure function of this too.
     pub fetching: bool,
+    /// A question is being asked: what we were trying to do when the
+    /// dirty document stopped us. The app remembers it (not the floor),
+    /// so the answer is matched against the app's own memory and a
+    /// second request arriving while the box is up can be refused.
+    pub pending: Option<Pending>,
+}
+
+/// What was interrupted by an unsaved-changes question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// A new document was requested.
+    New,
+    /// A file open was requested.
+    Open,
+    /// The window was asked to close (X, Alt+F4, File > Exit).
+    Close,
 }
 
 /// A fresh app: no clicks, no size, and the light palette - the explicit
@@ -439,6 +486,7 @@ impl Default for AppState {
             theme: LIGHT,
             doc: Doc::default(),
             fetching: false,
+            pending: None,
         }
     }
 }
@@ -522,9 +570,9 @@ pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect 
 /// data and the floor's behaviour follows it.
 pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
     match command {
+        // The floor asks `discard_prompt` first; reaching here means the
+        // document was clean (or the user already said yes).
         Command::New => {
-            // A fresh document. (An unsaved-changes prompt is a future
-            // concern; see the README's Directions.)
             s.doc = Doc::default();
             Effect::Repaint
         }
@@ -533,6 +581,77 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         Command::Fetch => handle_fetch(s),
         Command::Open | Command::Save | Command::Exit => Effect::Nothing,
     }
+}
+
+/// Whether a dirty document stands in the way of `intent`.
+///
+/// This is the app's whole answer about an unsaved document; the floor
+/// acts on it at the call site it already knows (New, Open, close):
+///
+/// - `Proceed`  - nothing to ask; go ahead.
+/// - `Refused`  - a question is already pending, so this request is
+///   ignored. MessageBoxW pumps messages (\[PAIN\] #21): a second request
+///   can arrive while the first box is up, and two boxes answered for one
+///   document is the bug this prevents. The FIRST question wins.
+/// - `Ask`     - show this question, then call [`handle_consent`] with the
+///   answer.
+///
+/// Pure, and the app remembers the pending intent itself (`pending`), so
+/// the answer is matched against the app's memory rather than a floor-side
+/// variable that could disagree with it.
+pub fn discard_verdict(s: &mut AppState, intent: Pending) -> Verdict {
+    if s.pending.is_some() {
+        return Verdict::Refused;
+    }
+    if !s.doc.dirty {
+        return Verdict::Proceed;
+    }
+    let question = describe(&Incident::UnsavedChanges { name: s.doc.display_name() });
+    s.pending = Some(intent);
+    Verdict::Ask(question)
+}
+
+/// What the app decided about a request that would discard the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing stands in the way; do it.
+    Proceed,
+    /// Not now: a question is already pending.
+    Refused,
+    /// Ask this first, then report the answer with [`handle_consent`].
+    Ask(AppError),
+}
+
+/// The user answered the unsaved-changes question. Pure: the floor only
+/// reports which button; the app remembers what was being attempted
+/// (`pending`) and says whether to go ahead.
+pub fn handle_consent(s: &mut AppState, consent: Consent) -> ConsentOutcome {
+    let Some(_intent) = s.pending.take() else {
+        // No question was pending (a stale answer). Nothing to finish.
+        return ConsentOutcome::Stale;
+    };
+    match consent {
+        Consent::Proceed => ConsentOutcome::Proceed,
+        Consent::Cancel => ConsentOutcome::Cancelled,
+    }
+}
+
+/// What [`handle_consent`] made of an answer: the caller goes ahead only
+/// on `Proceed`. `Stale` means no question was pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentOutcome {
+    Proceed,
+    Cancelled,
+    Stale,
+}
+
+/// The user's answer to a pending question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    /// Go ahead with what was interrupted.
+    Proceed,
+    /// Do nothing; the document stays as it is.
+    Cancel,
 }
 
 /// The floor read a file: replace the document with its `text`, remember
@@ -739,6 +858,87 @@ mod tests {
         let mut s = AppState::default();
         assert!(matches!(handle_command(&mut s, Command::Fetch), Effect::Fetch(_)));
         assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Nothing);
+    }
+
+    // --- unsaved changes -----------------------------------------------
+
+    /// A state with a dirty document, as after a fetch or an edit.
+    fn dirty() -> AppState {
+        let mut s = AppState::default();
+        s.doc.text = "unsaved work".to_owned();
+        s.doc.dirty = true;
+        s
+    }
+
+    #[test]
+    fn a_clean_document_proceeds_without_asking() {
+        let mut s = AppState::default();
+        assert_eq!(discard_verdict(&mut s, Pending::New), Verdict::Proceed);
+        assert!(s.pending.is_none(), "nothing put on record");
+    }
+
+    #[test]
+    fn a_dirty_document_is_a_question_naming_the_document() {
+        let mut s = dirty();
+        let Verdict::Ask(q) = discard_verdict(&mut s, Pending::New) else {
+            panic!("expected a question");
+        };
+        assert_eq!(q.title, "Unsaved changes");
+        assert!(q.message.contains("Untitled"), "{}", q.message);
+        assert_eq!(q.severity, Severity::Question);
+        assert_eq!(q.question, Some(Question::YesNo));
+        assert_eq!(s.pending, Some(Pending::New), "the intent is on record");
+    }
+
+    #[test]
+    fn cancel_keeps_the_document_and_clears_the_question() {
+        let mut s = dirty();
+        assert!(matches!(discard_verdict(&mut s, Pending::Close), Verdict::Ask(_)));
+        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Cancelled);
+        assert!(s.doc.dirty, "the document is untouched");
+        assert_eq!(s.doc.text, "unsaved work");
+        assert!(s.pending.is_none(), "and the question is over");
+    }
+
+    #[test]
+    fn proceed_authorises_the_caller() {
+        let mut s = dirty();
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(handle_consent(&mut s, Consent::Proceed), ConsentOutcome::Proceed);
+        assert!(s.pending.is_none());
+        // The document is still dirty: the CALLER discards it (New) or
+        // destroys the window (Close); the app only said yes.
+        assert!(s.doc.dirty);
+    }
+
+    #[test]
+    fn a_stale_answer_is_ignored() {
+        let mut s = dirty();
+        assert_eq!(handle_consent(&mut s, Consent::Proceed), ConsentOutcome::Stale, "no question was pending");
+        assert!(s.doc.dirty, "and nothing was authorised");
+    }
+
+    #[test]
+    fn a_second_request_while_a_question_is_pending_is_refused() {
+        // The reentrancy case: the box is up (pending is set) and a
+        // second request arrives through the pumped message loop.
+        let mut s = dirty();
+        assert!(matches!(discard_verdict(&mut s, Pending::Close), Verdict::Ask(_)));
+        assert_eq!(discard_verdict(&mut s, Pending::New), Verdict::Refused);
+        assert_eq!(discard_verdict(&mut s, Pending::Open), Verdict::Refused);
+        assert_eq!(s.pending, Some(Pending::Close), "the FIRST question wins");
+        // And when it is answered, the way is clear again.
+        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Cancelled);
+        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Stale);
+        assert!(matches!(discard_verdict(&mut s, Pending::New), Verdict::Ask(_)));
+    }
+
+    #[test]
+    fn the_question_names_a_named_document() {
+        let mut s = dirty();
+        s.doc.path = Some(std::path::PathBuf::from("C:/notes/todo.txt"));
+        let Verdict::Ask(q) = discard_verdict(&mut s, Pending::Open) else { panic!() };
+        assert!(q.message.contains("todo.txt"), "{}", q.message);
     }
 
     #[test]

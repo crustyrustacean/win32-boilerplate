@@ -1,28 +1,40 @@
-// src/win/message.rs
+// ---------------------------------------------------------------------------
+// SUB-SYSTEM: message boxes (the floor's half of the error sub-system)
 //
-// Sub-system: the message box. The floor's half of error reporting: show
-// an `AppError` the app has already worded.
+// The app words every message the user reads (app.rs: AppError); this
+// module only shows it. It owns exactly one Win32 call and one landmine.
 //
-// Public API, in full:
+// PUBLIC API
+//   show(hwnd, &AppError)            -> ()            acknowledge an error
+//   ask(hwnd, &AppError)             -> Answer         a question needs an
+//                                                     answer; Answer is
+//                                                     plain data the app
+//                                                     interprets
 //
-//   show(hwnd, &AppError)   - one button (OK); returns when dismissed
-//
-// [PAIN] #21: MessageBoxW is THE canonical message pump - it runs its own
-// loop until dismissed, so WndProc re-enters while the box is up (the
-// case [PAIN] #3 was written about). The design makes this safe by
-// construction: an AppError is owned data (`Effect::Report` carries it by
-// value), the handler's borrow ended before `execute` ran, and nothing
-// here touches the bundle. Any future variant that must READ the answer
-// (a Yes/No prompt) returns the answer as owned data too - never a
-// callback into the state.
+// The landmine ([PAIN] #21): MessageBoxW RUNS A MESSAGE LOOP. While the
+// box is up, WndProc keeps receiving messages - the menu works, clicks
+// arrive, WM_PAINT runs - so nothing may borrow the app state across it.
+// Everything here is owned data by construction: the AppError is passed by
+// reference and copied into HSTRINGs before the call, and Answer is a
+// plain enum returned by value.
+// ---------------------------------------------------------------------------
 
 use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MESSAGEBOX_STYLE,
+    MessageBoxW, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE,
 };
 
-use crate::app::{AppError, Severity};
+use crate::app::{AppError, Question, Severity};
+
+/// What the user answered, as plain data. The app decides what it means
+/// (app.rs: handle_consent) - the floor only reports which button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    Yes,
+    No,
+}
 
 /// Shows the message; one button, so the answer is not interesting.
 pub(super) fn show(hwnd: HWND, error: &AppError) {
@@ -33,15 +45,43 @@ pub(super) fn show(hwnd: HWND, error: &AppError) {
             Some(hwnd),
             &HSTRING::from(error.message.as_str()),
             &HSTRING::from(error.title.as_str()),
-            style(error.severity),
+            style(error.severity, None),
         )
     };
 }
 
-fn style(severity: Severity) -> MESSAGEBOX_STYLE {
+/// Asks, and reports which button. [PAIN] #21 applies here too: the box
+/// pumps, and a second request arriving while it is up is the app's
+/// problem to refuse (app.rs: `pending`).
+pub(super) fn ask(hwnd: HWND, error: &AppError) -> Answer {
+    let question = error.question.unwrap_or(Question::YesNo);
+    // SAFETY: as above.
+    let answer = unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            &HSTRING::from(error.message.as_str()),
+            &HSTRING::from(error.title.as_str()),
+            style(error.severity, Some(question)),
+        )
+    };
+    match answer {
+        IDYES => Answer::Yes,
+        _ => Answer::No,
+    }
+}
+
+fn style(severity: Severity, question: Option<Question>) -> MESSAGEBOX_STYLE {
     let icon = match severity {
         Severity::Error => MB_ICONERROR,
         Severity::Warning => MB_ICONWARNING,
+        Severity::Question => MB_ICONQUESTION,
     };
-    MB_OK | icon | MB_SETFOREGROUND
+    // No question: one button, acknowledge. A question: the buttons the
+    // app asked for. (Only YesNo exists today; the arm is here so adding
+    // a shape is a match failure, not a silent MB_OK.)
+    let buttons = match question {
+        None => MB_OK,
+        Some(Question::YesNo) => MB_YESNO,
+    };
+    MB_SETFOREGROUND | icon | buttons
 }
