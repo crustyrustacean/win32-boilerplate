@@ -1,22 +1,29 @@
 # win32-boilerplate
 
-A minimal **native Win32 app in Rust**: no framework, no wrapper crate, only
-the Microsoft [`windows`](https://crates.io/crates/windows) bindings over the
-real API. It opens a window, paints it with **Direct2D**, shapes its text
-with **DirectWrite**, follows the system light/dark and High Contrast
-settings, takes input, and shuts down cleanly.
+A **native Win32 app in Rust**, complete enough to build on: no framework,
+no wrapper crate, only the Microsoft [`windows`](https://crates.io/crates/windows)
+bindings over the real API. In about three thousand lines it has a menu bar,
+a document, Open and Save with an unsaved-changes prompt, an error system,
+a status bar, light/dark/High Contrast theming, per-monitor DPI, a launch
+path with single-instance handoff, and a worker bridge for network work.
+Pixels are **Direct2D**, text is **DirectWrite**, and nothing else.
 
 It is both a **starter** (copy it, rename the window class, start deleting)
-and a **tour**: every line that bit while writing it has a short comment.
+and a **tour**: every line that bit while writing it has a short comment,
+and every Win32 surprise has a number ([PAIN] #1-#31).
 
 ```
-cargo run --release     # opens a window; click it; close it
-cargo test              # app logic AND text layout, no window needed
+cargo run --release                 # opens the window; try the File menu
+cargo test                          # 43 tests: app logic, text layout, no window needed
+cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
+                                    # drives the real window: menus, dialogs, handoff
 ```
 
-As of 0.3.0 the GDI renderer is gone. Pixels are Direct2D, text is
-DirectWrite, and the retained text layout is the hook a real app hangs its
-caret, selection, and scrolling on. (See [The rendering floor](#the-rendering-floor).)
+The architecture is one rule: **the app decides; the floor acts.** `app.rs`
+is `forbid(unsafe_code)` and tested with no window; `win/` is the only code
+that names Win32, and it only ever translates the app's decisions. Nine
+sub-systems have landed on it without bending it. (See [Layout](#layout) and
+[Where new code goes](#where-new-code-goes).)
 
 ---
 
@@ -498,8 +505,6 @@ not an afterthought.
 
 ## Layout
 
-## Layout
-
 ```
 src/
 ├── bin/main.rs    the entry point, nothing else
@@ -604,10 +609,10 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 25 | The status code comes back from `WinHttpQueryHeaders` as a WIDE STRING in bytes - and the crate ships only the string flag, not `_NUMBER`. A `u32` buffer is `ERROR_INSUFFICIENT_BUFFER` | `win/http.rs` | **fixed** (size query, fill, parse - found by the hand-run smoke test) |
 | 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
 | 27 | A message box is modal, but it is not *blocking* for the window: it pumps messages, so the menu works while the "save changes?" box is up. A second New/Open/close arriving then would show a second box, and two answers land on one document | `app.rs`, `win/airlock.rs` | **fixed by rule** (`discard_verdict` refuses any request while one is pending - the FIRST question wins; `pending` is app state, so the rule is a windowless test) |
-| 29 | Nothing declares DPI awareness, so the process is DPI-unaware: Windows bitmap-stretches the window on a scaled monitor (blurry), and `GetDpi` reports 96 because that is all an unaware process may see. Every screenshot looked fine on a 125% session and was a stretched 96-DPI bitmap | `win/mod.rs` | **fixed** (`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before any window; the other half is scaling the requested DIP size to pixels at creation, or the aware window is just a small one) |
-| 31 | `WM_COPYDATA` lives in `UI::WindowsAndMessaging`, but its `COPYDATASTRUCT` lives in `System::DataExchange` - its own Cargo feature. And `CreateMutexW` is gated on `Win32_Security` *as well as* `Win32_System_Threading`, because its first parameter is a `SECURITY_ATTRIBUTES` pointer - even when you pass `None`. A function's feature gate covers every type in its signature | `win/instance.rs` | **documented**; the compiler finds both, memory finds neither |
-| 30 | `WM_DPICHANGED`: `wParam`'s HIWORD is the new DPI and `lParam` is a POINTER to a RECT - Windows' suggested size at the new scale. Ignoring it leaves the window the wrong size for its content; a null pointer (a message posted from outside the process) must not be dereferenced | `win/airlock.rs` | **fixed** (resizes to the suggestion; the renderer drops its target so it is rebuilt at the new DPI - the device-loss recovery, for the same reason) |
 | 28 | A Rust match GUARD that returns false falls through to the next arm. `Some(Command::New) if may_discard(..)` meant "if the user cancels, treat it as not-New" - and the next arm ran New anyway, discarding the document on every Cancel | `win/airlock.rs` | **fixed** (an explicit `if` inside the arm). Shipped in 0.8.1, caught by the smoke harness the next day - the hand-run screenshot was taken before the repaint |
+| 29 | Nothing declares DPI awareness, so the process is DPI-unaware: Windows bitmap-stretches the window on a scaled monitor (blurry), and `GetDpi` reports 96 because that is all an unaware process may see. Every screenshot looked fine on a 125% session and was a stretched 96-DPI bitmap | `win/mod.rs` | **fixed** (`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before any window; the other half is scaling the requested DIP size to pixels at creation, or the aware window is just a small one) |
+| 30 | `WM_DPICHANGED`: `wParam`'s HIWORD is the new DPI and `lParam` is a POINTER to a RECT - Windows' suggested size at the new scale. Ignoring it leaves the window the wrong size for its content; a null pointer (a message posted from outside the process) must not be dereferenced | `win/airlock.rs` | **fixed** (resizes to the suggestion; the renderer drops its target so it is rebuilt at the new DPI - the device-loss recovery, for the same reason) |
+| 31 | `WM_COPYDATA` lives in `UI::WindowsAndMessaging`, but its `COPYDATASTRUCT` lives in `System::DataExchange` - its own Cargo feature. And `CreateMutexW` is gated on `Win32_Security` *as well as* `Win32_System_Threading`, because its first parameter is a `SECURITY_ATTRIBUTES` pointer - even when you pass `None`. A function's feature gate covers every type in its signature | `win/instance.rs` | **documented**; the compiler finds both, memory finds neither |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
@@ -646,10 +651,42 @@ Found the hard way in projects built on this starter. All are fixed here.
 
 ## Directions
 
-None of this is in the starter. It is the map of where a real app goes
-next; `rusty-notepad` has built items 3 and 5 in this layout.
+What a 1.0 does NOT have, and where it goes next. Two honest splits:
+what an **app** built on this needs (and the starter deliberately leaves
+to the app), and what the **starter itself** is missing.
+
+### Deliberately not here: the editor
+
+The document is read-only on screen. A caret, selection, keyboard input,
+scrolling, undo, clipboard, the Edit menu, IME - every one of them exists
+to move a cursor through text, and a boilerplate that is not an editor
+has no use for any of it. The hook is in place: the retained
+`IDWriteTextLayout` (`win/d2d.rs`) answers the three questions an editor
+asks (`HitTestPoint`, `HitTestTextPosition`, `HitTestTextRange`, `GetMetrics`).
+[`rusty-notepad`](https://github.com/crustyrustacean/rusty-notepad) is the
+worked example, in this layout, grown from this hook.
+
+(One thing that looks like editing but is not: a **text box** for a URL
+or a search string is a standard control, not the editor subsystem.)
+
+### The starter is still missing
+
+1. **An encoding probe.** UTF-16 and the system code page read as errors
+   today, honestly. Sniffing the UTF-16 BOMs is a small follow-up; the
+   code page is a bigger one.
+2. **`WM_DPICHANGED` on a real monitor move.** The arm is written and the
+   DPI awareness is verified (`GetDpiForWindow` = 120 on a 125% session);
+   the resize-to-suggestion path could not be driven from outside the
+   process, because its `lParam` is a pointer. One to try by hand with two
+   differently-scaled monitors.
+3. **The COM `IFileOpenDialog`**, with its nicer boxes and places bar.
+4. **`UISettings::GetColorValue`** for the accent palette, and a menu
+   toggle to override "follow system". Both need a COM apartment.
+5. **A real retry policy** for the network path. `Incident` makes it
+   possible; nothing needs it yet.
 
 ### Where the renderer goes next
+
 
 This starter renders with **Direct2D** (pixels) and **DirectWrite** (text):
 GPU-accelerated, DPI-aware, real font shaping, and *layout you can query* —
@@ -677,29 +714,6 @@ are the same. An HWND app is never "pure D2D"; it straddles both.
 worked example, in this same layout, with the caret and selection grown from
 this repo's retained layout.
 
-### Other directions, in the order the need is usually felt
-
-1. **DPI awareness.** The render target scales text and layout already; what
-   remains is a per-monitor DPI manifest, or the window renders at 96-DPI
-   size and blurs on scaled displays.
-2. **The caret.** `HitTestTextPosition` gives the rectangle; draw it with a
-   `FillRectangle`, blink it with `WM_TIMER`. Click-to-place is
-   `HitTestPoint`. The flagship built both from this repo's `d2d.rs`.
-3. **Menus and accelerators.** Declare the menu as data and build both the
-   `HMENU` and the accelerator table from it. Note that Ctrl combinations do
-   not arrive as `WM_CHAR`; they need an accelerator table.
-4. **Standard controls.** Buttons and edit boxes are themselves windows,
-   created with `CreateWindowExW` and talked to by message.
-5. **Custom `IDWriteTextRenderer`.** Only when `DrawTextLayout` runs out:
-   drawing selection *under* text, per-run syntax coloring, inline objects.
-6. **Threading.** Anything slow (network, disk on a large file) leaves the UI
-   thread: `WndProc` blocks the whole window. A worker thread that posts a
-   message with its result is the simplest bridge; there is no async runtime
-   in the message loop.
-7. **HTTP.** `WinHTTP` through the `windows` crate keeps the dependency
-   count at one; `reqwest` is more ergonomic and brings a large dependency
-   tree. Either way, off the UI thread.
-
 ### If you would rather not write the floor yourself
 
 Closest first:
@@ -724,18 +738,26 @@ Closest first:
 ```bash
 cargo new my-app
 cd my-app
-cargo add windows --features Win32_Foundation,Win32_Graphics_Gdi,Win32_Graphics_Direct2D,Win32_Graphics_Direct2D_Common,Win32_Graphics_DirectWrite,Win32_Graphics_Dxgi,Win32_Graphics_Dxgi_Common,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
-cargo add windows-numerics
-# copy src/, plus the [[bin]] and [profile.release] blocks from Cargo.toml
-# rename the window class in src/win/mod.rs, and the crate name in bin/main.rs
+# copy Cargo.toml's [dependencies] and features block VERBATIM (see below)
+# copy src/, plus the [[bin]] and [profile.release] blocks
+# copy tools/smoke.ps1
+# rename the window class in src/win/mod.rs AND src/win/instance.rs,
+#   the mutex name in src/win/instance.rs, and the crate name in bin/main.rs
 ```
 
-The first four features open a window; the Direct2D, DirectWrite and DXGI
-ones paint it. (Direct2D's `D2D_RECT_F` and `D2D_SIZE_U` live in the
-`_Common` feature; the pixel format constant lives in `Dxgi_Common`.)
-`windows-numerics` supplies `Vector2` for `DrawTextLayout`'s origin, and is
-versioned with the `windows` crate. Add more only when an import demands it;
-each costs compile time.
+The `windows` feature list is long and every entry earned its place - a
+sub-system that needs `Win32_System_Threading` will not compile without
+it, and some functions are gated on TWO features because a parameter's
+type lives in another module ([PAIN] #31). Copy the block rather than
+re-deriving it; add more only when an import demands it, since each costs
+compile time. `windows-numerics` supplies `Vector2` for `DrawTextLayout`'s
+origin and is versioned with the `windows` crate.
+
+The three names to change are the window class, the mutex (both
+`RustWin32Boilerplate` in `win/instance.rs` and `win/mod.rs`), and the
+crate name. The single-instance handoff finds the window by class and the
+mutex by name, so leaving them is not cosmetic: two different apps copied
+from this starter would then refuse to run at the same time.
 
 The release profile optimises for size (`opt-level = "s"`, LTO, one codegen
 unit): a GUI app's time goes to the OS and the GPU, so nothing measurable is
