@@ -21,6 +21,8 @@
 // - [`Command`], [`MENU`], [`command`]  the File menu, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
 // - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
+// - [`Incident`], [`describe`], [`AppError`], [`Severity`]  errors: what went
+//   wrong, as data, and the pure rule that words it for the user
 //
 // Contract for every handler: take `&mut AppState`, return an `Effect` -
 // what should happen, never how. `src/win/` decides how.
@@ -131,6 +133,104 @@ pub fn command(id: u16) -> Option<Command> {
     MENU.get((id as usize).checked_sub(1)?).map(|item| item.command)
 }
 
+// ---------------------------------------------------------------------------
+// Errors
+//
+// Two jobs, kept apart on purpose:
+//
+//   REPORTING   "something failed; tell the human." The floor hits the
+//               error (a file would not read); the app words the message.
+//               An error message is user-facing text, and user-facing text
+//               is the app's - exactly like the menu labels.
+//   POLICY      "given that it failed, what next?" Keep the document
+//               dirty; do not pretend the save happened. The handlers
+//               already do this by not running: handle_save_done is only
+//               called after a successful write.
+//
+// The floor never words an error. It classifies the failure into an
+// `Incident` - plain data; no std::io::Error crosses - and `describe`
+// turns that into an `AppError`, a pure function with tests.
+// ---------------------------------------------------------------------------
+
+/// How serious an [`AppError`] is. The app picks the severity; the floor
+/// picks the icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Something failed; nothing was lost.
+    Error,
+    /// Something might be wrong; the user decides.
+    Warning,
+}
+
+/// A message for the user, as data: everything the floor needs to show a
+/// dialog, and nothing that names a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppError {
+    /// The dialog's title: the operation that failed ("Open").
+    pub title: String,
+    /// What happened, in the user's terms.
+    pub message: String,
+    /// Drives the icon.
+    pub severity: Severity,
+}
+
+/// What went wrong, in the app's vocabulary. The floor's job is to
+/// classify a failure into one of these; `describe` does the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incident {
+    /// A file could not be read.
+    OpenFailed {
+        /// The file, for the message.
+        path: std::path::PathBuf,
+        /// The std classification, carried as plain data.
+        kind: std::io::ErrorKind,
+    },
+    /// A file could not be written.
+    SaveFailed {
+        /// The file, for the message.
+        path: std::path::PathBuf,
+        /// The std classification, carried as plain data.
+        kind: std::io::ErrorKind,
+    },
+}
+
+/// Words an incident for the user. Pure: same incident, same message.
+///
+/// This is where the user-facing text lives, so it is where a test can
+/// read it. The floor's `execute` renders the result; it never invents a
+/// word.
+pub fn describe(incident: &Incident) -> AppError {
+    let (title, verb, path, kind) = match incident {
+        Incident::OpenFailed { path, kind } => ("Open", "open", path, *kind),
+        Incident::SaveFailed { path, kind } => ("Save", "save", path, *kind),
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let writing = matches!(incident, Incident::SaveFailed { .. });
+    AppError {
+        title: title.to_owned(),
+        message: format!("Could not {verb} {name}: {}.", reason_for(kind, writing)),
+        severity: Severity::Error,
+    }
+}
+
+/// The reason in the user's terms. `writing` selects the phrasing when one
+/// kind reads differently for a write (NotFound on save means the FOLDER
+/// is gone, not the file).
+fn reason_for(kind: std::io::ErrorKind, writing: bool) -> String {
+    use std::io::ErrorKind::*;
+    match kind {
+        NotFound if writing => "the folder does not exist".to_owned(),
+        NotFound => "the file does not exist".to_owned(),
+        PermissionDenied => "access is denied".to_owned(),
+        _ => "the system reported an error".to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Theme
 //
 // A theme is a decision the app makes; the OS only reports what the user
 // prefers (win/theme.rs probes, this module decides). Colors are u8 RGBA so
@@ -268,6 +368,9 @@ impl Default for AppState {
 pub enum Effect {
     /// Repaint.
     Repaint,
+    /// Show an error to the user. Owned data by construction (\[PAIN\] #21:
+    /// the box pumps messages, so nothing may be borrowed across it).
+    Report(AppError),
     /// Do nothing.
     Nothing,
 }
@@ -477,6 +580,42 @@ mod tests {
             assert_eq!(handle_command(&mut s, c), Effect::Nothing);
         }
         assert_eq!(s.doc, Doc::default(), "the pending commands change nothing");
+    }
+
+    #[test]
+    fn an_incident_is_worded_for_the_user_and_names_the_file() {
+        let e = describe(&Incident::OpenFailed {
+            path: "C:\\notes\\todo.txt".into(),
+            kind: std::io::ErrorKind::PermissionDenied,
+        });
+        assert_eq!(e.title, "Open");
+        assert_eq!(e.message, "Could not open todo.txt: access is denied.");
+        assert_eq!(e.severity, Severity::Error);
+    }
+
+    #[test]
+    fn the_same_kind_words_differently_for_a_write() {
+        // NotFound on save: the folder is gone, not the file.
+        let save = describe(&Incident::SaveFailed {
+            path: "C:\\gone\\todo.txt".into(),
+            kind: std::io::ErrorKind::NotFound,
+        });
+        assert_eq!(save.title, "Save");
+        assert_eq!(save.message, "Could not save todo.txt: the folder does not exist.");
+        let open = describe(&Incident::OpenFailed {
+            path: "todo.txt".into(),
+            kind: std::io::ErrorKind::NotFound,
+        });
+        assert_eq!(open.message, "Could not open todo.txt: the file does not exist.");
+    }
+
+    #[test]
+    fn an_unknown_kind_still_gets_a_message() {
+        let e = describe(&Incident::SaveFailed {
+            path: "x.txt".into(),
+            kind: std::io::ErrorKind::Unsupported,
+        });
+        assert!(e.message.ends_with("the system reported an error."), "{}", e.message);
     }
 
     #[test]

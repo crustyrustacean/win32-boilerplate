@@ -42,6 +42,7 @@ use super::d2d::D2dRenderer;
 use super::dialog::{self, Which};
 use super::file;
 use super::menu::Menu;
+use super::message;
 use super::paint;
 use super::theme;
 use crate::app::{self, AppState, Command, Effect};
@@ -309,7 +310,13 @@ fn open_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
     let Some(path) = dialog::choose(hwnd, Which::Open, current.as_deref()) else {
         return Ok(Effect::Nothing); // cancelled, or failed (already logged)
     };
-    let text = file::read(&path)?;
+    // The floor classifies; the app words it.
+    let text = match file::read(&path) {
+        Ok(text) => text,
+        Err(kind) => {
+            return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed { path, kind })));
+        }
+    };
     let effect = bundle.with(|s| app::handle_load(s, text, path));
     Ok(effect.unwrap_or(Effect::Nothing))
 }
@@ -331,7 +338,10 @@ fn save_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
             path
         }
     };
-    file::write(&path, &text)?;
+    // The floor classifies; the app words it.
+    if let Err(kind) = file::write(&path, &text) {
+        return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed { path, kind })));
+    }
     // Remember the path too, so the next Save does not ask again.
     let effect = bundle.with(|s| {
         s.doc.path = Some(path);
@@ -356,6 +366,9 @@ fn execute(hwnd: HWND, effect: Effect) {
             // SAFETY: plain Win32 call.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
+        // The box pumps messages ([PAIN] #21); it is safe because the
+        // effect is owned data and no borrow is live here.
+        Effect::Report(error) => message::show(hwnd, &error),
         Effect::Nothing => {}
     }
 }

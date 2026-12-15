@@ -25,6 +25,7 @@ mod d2d;
 mod dialog;
 mod file;
 mod menu;
+mod message;
 mod paint;
 mod theme;
 

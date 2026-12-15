@@ -205,10 +205,51 @@ Two Win32 facts, each a [PAIN]:
   concrete case of the reentrancy rule. `WndProc` re-enters while it is
   up, so nothing may borrow the state across `choose`.
 
-Deferred, deliberately: a real error dialog (errors go to stderr in debug
-builds for now — a message box is itself a [PAIN] #3 case), the unsaved-
-changes prompt on New/Open/Exit, BOM and CRLF handling, and the COM
-`IFileOpenDialog` with its nicer boxes.
+Deferred, deliberately: the unsaved-changes prompt on New/Open/Exit (the
+error sub-system below is how it lands), BOM and CRLF handling, and the
+COM `IFileOpenDialog` with its nicer boxes.
+
+---
+
+## Errors
+
+Two jobs, kept apart:
+
+- **Reporting** — "something failed; tell the human." The floor hits the
+  error; the app words the message. An error message is user-facing text,
+  and user-facing text is the app's, exactly like the menu labels.
+- **Policy** — "given that it failed, what next?" Keep the document
+  dirty; do not pretend the save happened. The handlers already do this
+  by *not running*: `handle_save_done` is only called after a successful
+  write.
+
+The shape is the one you'd use for an API's error type in Axum or Actix:
+**the failure becomes data at the edge, and a pure function turns data
+into the message.**
+
+```
+floor: file::read fails  (io::ErrorKind, classified AT THE SOURCE)
+  → app::describe(&Incident::OpenFailed { path, kind })     pure, tested
+  → AppError { title: "Open", message: "Could not open notes.txt: access is denied.", .. }
+  → Effect::Report(app_error)  →  execute  →  MessageBoxW
+```
+
+- `Incident` is the app's vocabulary for *what went wrong* — no
+  `std::io::Error` crosses; `win/file.rs` reduces it to an `ErrorKind`
+  where it happens, because by the airlock it would be a
+  `windows_core::Error` with the kind lost.
+- `describe` is where the words live, so it is where the tests read. The
+  same kind words differently for a write: `NotFound` on save means the
+  *folder* is gone.
+- `Effect::Report(AppError)` rides the effects engine like any other
+  effect. `win/message.rs` is one function: the box, icon by severity.
+
+**`MessageBoxW` pumps messages** ([PAIN] #21) — it is the case [PAIN] #3
+was written about. The design is safe by construction: the effect is
+owned data, the handler's borrow ended before `execute` ran, and
+`message.rs` never touches the bundle. A future Yes/No prompt returns its
+answer as owned data too — never a callback into the state — which is
+exactly how the unsaved-changes prompt will land.
 
 ---
 
@@ -227,6 +268,7 @@ src/
     ├── dialog.rs    the Open / Save file dialogs
     ├── file.rs      the only code that touches the disk
     ├── menu.rs      the File menu, built from the app's data
+    ├── message.rs   the message box: shows an AppError the app worded
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
     ├── theme.rs     the theme probes: registry + SPI, as plain data
     └── d2d.rs       the rendering floor: Direct2D + DirectWrite
@@ -272,6 +314,7 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 | A file operation | the bytes in `win/file.rs`; the meaning in `app.rs` (`handle_load` / `handle_save_done`) |
+| An error message | an `Incident` variant (what went wrong, as data) and a `describe` arm in `app.rs` — never a string in `win/` |
 
 ---
 
@@ -301,6 +344,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 18 | With `MF_POPUP`, the popup's `HMENU` rides in the `usize` slot and the last argument is the label — the signature says otherwise | `win/menu.rs` | **handled** (commented at the call) |
 | 19 | The common dialog's filter is ONE string with embedded nulls and a *double* null terminator; `lStructSize` must be exact or it fails silently | `win/dialog.rs` | **handled** (buffer built by hand; size from `size_of`) |
 | 20 | The file dialog is modal and pumps messages, so `WndProc` re-enters while it is up | `win/dialog.rs`, `win/airlock.rs` | **fixed by rule** (owned snapshot before the dialog; no borrow live across it) |
+| 21 | `MessageBoxW` is *the* message pump: `WndProc` re-enters while the box is up | `win/message.rs` | **fixed by construction** (`Effect::Report` carries an owned `AppError`; no borrow live in `execute`) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit

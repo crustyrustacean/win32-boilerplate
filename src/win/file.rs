@@ -20,14 +20,18 @@
 
 use std::path::Path;
 
-use crate::Result;
+/// The failure, classified where it happens. The std error is consumed
+/// here and its kind carried as plain data: by the time it reaches the
+/// airlock it would be a `windows_core::Error` with the kind lost, and the
+/// app could not word it.
+pub(super) type Failure = std::io::ErrorKind;
 
 /// Reads a UTF-8 text file.
-pub(super) fn read(path: &Path) -> Result<String> {
-    Ok(std::fs::read_to_string(path)?)
+pub(super) fn read(path: &Path) -> Result<String, Failure> {
+    std::fs::read_to_string(path).map_err(|e| e.kind())
 }
 
 /// Writes `text` to `path` as UTF-8, creating or truncating it.
-pub(super) fn write(path: &Path, text: &str) -> Result<()> {
-    Ok(std::fs::write(path, text)?)
+pub(super) fn write(path: &Path, text: &str) -> Result<(), Failure> {
+    std::fs::write(path, text).map_err(|e| e.kind())
 }

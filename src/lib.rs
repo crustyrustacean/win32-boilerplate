@@ -21,6 +21,7 @@
 //                  cannot drift.
 //   win::dialog    the Open / Save file dialogs, returning a path as data
 //   win::file      the only code that touches the disk (read, write)
+//   win::message   the message box: shows an AppError the app has worded
 //
 // The rule that shapes everything: **the app decides, the floor acts.**
 // Handlers in `app` take `&mut AppState` and return an `Effect` — an
