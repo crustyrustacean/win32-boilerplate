@@ -31,6 +31,8 @@
 // intention (`Repaint`, `Nothing`). Only `win` executes effects as Win32
 // calls. A reference into the state never crosses a call that could
 // re-enter the WndProc ([PAIN] #3): owned data (`Frame`) crosses instead.
+// The window shows ONLY what is in `Frame`: a new piece of state needs a
+// Frame field and a draw call, or the user never sees it.
 //
 // Read in this order: `bin/main.rs`, `app`, `win` (the pump), `win::airlock`
 // (the boundary), `win::paint` (the pipeline), `win::d2d` (the pixels).

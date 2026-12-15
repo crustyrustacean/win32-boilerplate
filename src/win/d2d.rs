@@ -45,7 +45,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
 };
@@ -65,7 +65,8 @@ const MARGIN: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 60.0;
 const HEADER_TOP: f32 = 14.0;
 const MARKER_RADIUS: f32 = 12.0;
-const FONT_SIZE: f32 = 18.0;
+const HEADER_FONT_SIZE: f32 = 18.0;
+const DOC_FONT_SIZE: f32 = 14.0;
 
 // Colors used to be constants here (former [PAIN] #5). They are now the
 // app's decision: `Frame` carries the resolved `Theme`, and the brushes
@@ -88,6 +89,8 @@ pub(super) struct Frame {
     /// Wide string: DirectWrite layouts take UTF-16.
     header_text: Vec<u16>,
     last_click: Option<(i32, i32)>,
+    /// The document's text, laid out below the header.
+    doc_text: Vec<u16>,
     /// The resolved palette for this frame - the app's color decision,
     /// carried across the boundary as owned data, never a reference.
     theme: Theme,
@@ -98,6 +101,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
     Frame {
         header_text: app::header_text(state).encode_utf16().collect(),
         last_click: state.last_click,
+        doc_text: state.doc.text.encode_utf16().collect(),
         theme: state.theme,
     }
 }
@@ -110,12 +114,15 @@ pub(super) struct D2dRenderer {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     text_format: IDWriteTextFormat,
+    doc_format: IDWriteTextFormat,
     // Device-dependent: dies with the GPU device, rebuilt on demand.
     target: Option<Target>,
     /// The laid-out text of the last frame. Device-independent, so it
     /// survives target recreation. The upgrade surface for an app: queries
     /// against this object are how a caret or a selection gets built.
     layout: Option<IDWriteTextLayout>,
+    /// The document's layout, below the header. Same hook, bigger text.
+    doc_layout: Option<IDWriteTextLayout>,
 }
 
 // Brushes are created from the target and die with it.
@@ -135,8 +142,9 @@ impl D2dRenderer {
             D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?
         };
         let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)? };
-        let text_format = make_text_format(&dwrite)?;
-        Ok(Self { d2d, dwrite, text_format, target: None, layout: None })
+        let text_format = make_text_format(&dwrite, HEADER_FONT_SIZE)?;
+        let doc_format = make_text_format(&dwrite, DOC_FONT_SIZE)?;
+        Ok(Self { d2d, dwrite, text_format, doc_format, target: None, layout: None, doc_layout: None })
     }
 
     /// DIPs per inch: the target's if one exists, else the system default.
@@ -205,11 +213,23 @@ impl D2dRenderer {
     pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
-        // SAFETY: plain DWrite call; factory and format are live.
-        self.layout = Some(unsafe {
-            self.dwrite
-                .CreateTextLayout(&frame.header_text, &self.text_format, text_w, text_h)?
-        });
+        // SAFETY: plain DWrite calls; factories and formats are live.
+        unsafe {
+            self.layout = Some(
+                self.dwrite.CreateTextLayout(&frame.header_text, &self.text_format, text_w, text_h)?,
+            );
+            // The document: below the header, in the body's width. The
+            // height is the body's; a longer document is clipped (and is
+            // scrolling's problem, not layout's).
+            let body_top = HEADER_HEIGHT + MARGIN;
+            let doc_h = (height_dip - body_top - MARGIN).max(0.0);
+            self.doc_layout = Some(self.dwrite.CreateTextLayout(
+                &frame.doc_text,
+                &self.doc_format,
+                text_w,
+                doc_h,
+            )?);
+        }
         Ok(())
     }
 
@@ -269,6 +289,29 @@ impl D2dRenderer {
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
 
+            // The document, in the body. CLIP: without it a long document
+            // paints over the header and past the window edge. The brush
+            // is `ink` recolored to the theme's ink - the document is the
+            // one thing drawn in it, so it is created here, per frame,
+            // from the theme; cheap, and keeps Target's brush set honest.
+            if let Some(doc_layout) = self.doc_layout.as_ref() {
+                let body = D2D_RECT_F {
+                    left: 0.0,
+                    top: HEADER_HEIGHT,
+                    right: f32::MAX,
+                    bottom: f32::MAX,
+                };
+                target.rt.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
+                let ink = target.rt.CreateSolidColorBrush(&color(frame.theme.ink), None)?;
+                target.rt.DrawTextLayout(
+                    Vector2 { x: MARGIN, y: HEADER_HEIGHT + MARGIN },
+                    doc_layout,
+                    &ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                target.rt.PopAxisAlignedClip();
+            }
+
             // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels, and
             // the marker must sit where the click happened on any DPI.
             if let Some((x, y)) = frame.last_click {
@@ -312,7 +355,7 @@ impl D2dRenderer {
     }
 }
 
-fn make_text_format(dwrite: &IDWriteFactory) -> Result<IDWriteTextFormat> {
+fn make_text_format(dwrite: &IDWriteFactory, size: f32) -> Result<IDWriteTextFormat> {
     // SAFETY: plain DWrite call; None = the system font collection.
     unsafe {
         dwrite.CreateTextFormat(
@@ -321,7 +364,7 @@ fn make_text_format(dwrite: &IDWriteFactory) -> Result<IDWriteTextFormat> {
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            FONT_SIZE,
+            size,
             w!("en-us"),
         )
     }
@@ -359,7 +402,7 @@ mod tests {
     #[test]
     fn a_layout_is_built_without_a_target() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, theme: app::LIGHT };
+        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, doc_text: Vec::new(), theme: app::LIGHT };
         r.layout(&f, 300.0, 300.0).expect("layout");
         assert!(r.layout.is_some());
     }
@@ -372,6 +415,7 @@ mod tests {
         let f = Frame {
             header_text: "the quick brown fox".encode_utf16().collect(),
             last_click: None,
+            doc_text: Vec::new(),
             theme: app::LIGHT,
         };
         r.layout(&f, 120.0, 300.0).expect("layout"); // narrow enough to wrap
@@ -380,6 +424,6 @@ mod tests {
         // SAFETY: out-pointer to an initialized local.
         let _ = unsafe { layout.GetMetrics(&mut metrics) };
         assert!(metrics.width > 0.0);
-        assert!(metrics.height > FONT_SIZE, "wrapped to more than one line");
+        assert!(metrics.height > HEADER_FONT_SIZE, "wrapped to more than one line");
     }
 }
