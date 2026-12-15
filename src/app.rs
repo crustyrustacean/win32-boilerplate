@@ -18,6 +18,8 @@
 // - [`handle_click`]   the user clicked (client pixels)
 // - [`header_text`]    the text the header strip shows
 // - [`handle_settings_changed`]  the user changed a system setting
+// - [`Command`], [`MENU`], [`command`]  the File menu, as data, and its lookup
+// - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
 //
 // Contract for every handler: take `&mut AppState`, return an `Effect` -
 // what should happen, never how. `src/win/` decides how.
@@ -29,7 +31,90 @@
 #![forbid(unsafe_code)]
 
 // ---------------------------------------------------------------------------
-// Theme
+// The document, and the menu
+//
+// Every app needs a way to get information in. The File menu is that
+// contract, stated once as data below: the floor builds both the HMENU and
+// the accelerator table from MENU, so labels, ids and shortcuts cannot
+// drift. To add an item: one line in MENU, one arm in `command`'s match.
+// ---------------------------------------------------------------------------
+
+/// A document: what the app is about, as distinct from how it is viewed
+/// (the window) or changed (commands). Defaults to empty, unsaved, clean.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Doc {
+    /// The text.
+    pub text: String,
+    /// Where it came from, once opened or saved. `None` until then.
+    pub path: Option<std::path::PathBuf>,
+    /// Changed since the last load or save.
+    pub dirty: bool,
+}
+
+/// What the user asked the app to do, by menu item or accelerator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Discard the document and start a new one.
+    New,
+    /// Open a file (file I/O sub-system pending).
+    Open,
+    /// Save the document (file I/O sub-system pending).
+    Save,
+    /// Close the window, which ends the message loop.
+    Exit,
+}
+
+/// A shortcut key with modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcut {
+    /// The letter, upper or lower case; the floor uppercases it.
+    pub key: char,
+    /// Ctrl held.
+    pub ctrl: bool,
+    /// Shift held.
+    pub shift: bool,
+}
+
+impl Shortcut {
+    /// Ctrl + a key.
+    pub const fn ctrl(key: char) -> Self {
+        Self { key, ctrl: true, shift: false }
+    }
+}
+
+/// One line of the File menu.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    /// The label, without the shortcut text: the floor appends that.
+    pub label: &'static str,
+    /// The accelerator, if any.
+    pub shortcut: Option<Shortcut>,
+    /// What it does.
+    pub command: Command,
+}
+
+/// The File menu. The building standard for "information in": a new,
+/// empty document; open an existing one; save this one; leave.
+///
+/// Ids are not written here. The floor numbers the items by position
+/// (`command` inverts that), so adding an item is one line and nothing
+/// else moves.
+pub const MENU: &[MenuItem] = &[
+    MenuItem { label: "New", shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
+    MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
+    MenuItem { label: "Save", shortcut: Some(Shortcut::ctrl('S')), command: Command::Save },
+    MenuItem { label: "Exit", shortcut: None, command: Command::Exit },
+];
+
+/// The command for a menu id. Ids are indices into [`MENU`] plus one, so
+/// id 0 never names an item (Win32 uses 0 for "no command").
+pub fn command(id: u16) -> Option<Command> {
+    // `checked_sub`: id 0 is "no command" in Win32, and `0 - 1` on a u16
+    // would wrap to 65535 - which `get` would reject anyway, but a
+    // subtraction that cannot underflow is the clearer contract.
+    MENU.get((id as usize).checked_sub(1)?).map(|item| item.command)
+}
+
 //
 // A theme is a decision the app makes; the OS only reports what the user
 // prefers (win/theme.rs probes, this module decides). Colors are u8 RGBA so
@@ -149,13 +234,15 @@ pub struct AppState {
     /// user's settings and on every `WM_SETTINGCHANGE` that means a theme
     /// change; the window is a pure function of it like everything else.
     pub theme: Theme,
+    /// The document.
+    pub doc: Doc,
 }
 
 /// A fresh app: no clicks, no size, and the light palette - the explicit
 /// decision `#[derive(Default)]` would have papered over with black.
 impl Default for AppState {
     fn default() -> Self {
-        Self { clicks: 0, last_click: None, size: (0, 0), theme: LIGHT }
+        Self { clicks: 0, last_click: None, size: (0, 0), theme: LIGHT, doc: Doc::default() }
     }
 }
 
@@ -212,6 +299,29 @@ pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect 
     } else {
         s.theme = theme;
         Effect::Repaint
+    }
+}
+
+/// The user chose a menu command.
+///
+/// Pure: it changes the state and returns an [`Effect`]. The floor
+/// performs whatever platform work the effect implies - except for the
+/// commands whose whole meaning IS platform work, which the floor
+/// intercepts before calling here (see win/airlock.rs, WM_COMMAND):
+/// `Open` and `Save` become file dialogs and I/O; `Exit` becomes
+/// `DestroyWindow`. The app still names them, so the menu is the app's
+/// data and the floor's behaviour follows it.
+pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
+    match command {
+        Command::New => {
+            // A fresh document. (An unsaved-changes prompt is a future
+            // concern; see the README's Directions.)
+            s.doc = Doc::default();
+            Effect::Repaint
+        }
+        // Intercepted by the floor; reaching here means the floor has no
+        // implementation yet, so the honest answer is "nothing happened".
+        Command::Open | Command::Save | Command::Exit => Effect::Nothing,
     }
 }
 
@@ -273,6 +383,31 @@ mod tests {
         // A future palette needs no new decision: dark paper, dark chrome.
         let midnight = Theme { paper: Rgba(16, 24, 48, 255), ..DARK };
         assert!(wants_dark_chrome(midnight));
+    }
+
+    #[test]
+    fn menu_ids_round_trip_and_zero_is_never_a_command() {
+        assert_eq!(command(0), None);
+        for (i, item) in MENU.iter().enumerate() {
+            let id = (i + 1) as u16;
+            assert_eq!(command(id), Some(item.command), "id {id} must map back to {}", item.label);
+        }
+        // One past the end is not a command either.
+        assert_eq!(command(MENU.len() as u16 + 1), None);
+    }
+
+    #[test]
+    fn new_clears_the_document_and_the_rest_are_no_ops() {
+        let mut s = AppState {
+            doc: Doc { text: "notes".into(), path: Some("n.txt".into()), dirty: true },
+            ..AppState::default()
+        };
+        assert_eq!(handle_command(&mut s, Command::New), Effect::Repaint);
+        assert_eq!(s.doc, Doc::default());
+        for c in [Command::Open, Command::Save, Command::Exit] {
+            assert_eq!(handle_command(&mut s, c), Effect::Nothing);
+        }
+        assert_eq!(s.doc, Doc::default(), "the pending commands change nothing");
     }
 
     #[test]

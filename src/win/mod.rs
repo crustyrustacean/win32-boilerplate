@@ -22,6 +22,7 @@
 
 mod airlock;
 mod d2d;
+mod menu;
 mod paint;
 mod theme;
 
@@ -30,14 +31,16 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW, WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    GetWindowLongPtrW, TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WNDCLASSEXW, WNDCLASS_STYLES,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use crate::app::{self, AppState};
 use airlock::WindowBundle;
 use d2d::D2dRenderer;
+use menu::Menu;
 
 /// Creates one window that owns `state` (and its renderer), and pumps
 /// messages until the app quits.
@@ -67,7 +70,13 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
     // The chrome decision, captured before the state moves into the
     // bundle. The palette is the decision; the app owns the policy.
     let dark_chrome = app::wants_dark_chrome(state.theme);
+    // The menu is the app's data, built once; the floor translates it.
+    let menu = Menu::build()?;
 
+    // `hwnd` and `accel` are bound outside the block: the message pump
+    // below needs both.
+    let hwnd;
+    let accel;
     // SAFETY: plain Win32 calls with checked arguments.
     unsafe {
         // [PAIN] #8: GetModuleHandleW(None) is "my own exe".
@@ -94,8 +103,11 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
 
         // Box the bundle — state plus its renderer — and pass the raw
         // pointer. It comes back in WM_NCCREATE, which parks it.
-        let bundle = Box::new(WindowBundle { state, renderer });
-        let hwnd = CreateWindowExW(
+        // The pump needs only the table handle; it is a copy, and the
+        // bundle keeps the owner alive for as long as the window.
+        accel = menu.accel();
+        let bundle = Box::new(WindowBundle { state, renderer, menu });
+        hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class_name,
             &HSTRING::from(title),
@@ -112,6 +124,10 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
         // The title bar follows the palette before the window is shown, so
         // the chrome never flashes light.
         theme::set_dark_mode(hwnd, dark_chrome);
+        // The menu bar, from the app's data. The bundle owns the `Menu`
+        // and was parked by WM_NCCREATE during CreateWindowExW; attach
+        // through it so the owner and the attached bar stay one object.
+        (&*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowBundle)).menu.attach(hwnd)?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
@@ -130,6 +146,13 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
         let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
         if r.0 <= 0 {
             break; // 0 = WM_QUIT, -1 = error
+        }
+        // [PAIN] #16: an accelerator eats the key here, as a WM_COMMAND,
+        // BEFORE TranslateMessage would turn it into a WM_CHAR - or Ctrl+S
+        // types an 's'. Non-zero means "handled"; skip the rest.
+        // SAFETY: `msg` was filled in by GetMessageW; the table is live.
+        if unsafe { TranslateAcceleratorW(hwnd, accel, &msg) } != 0 {
+            continue;
         }
         // SAFETY: `msg` was filled in by GetMessageW.
         let _ = unsafe { TranslateMessage(&msg) }; // WM_KEYDOWN -> WM_CHAR

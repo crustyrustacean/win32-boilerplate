@@ -135,6 +135,47 @@ system", and reading the real system High Contrast colors (`GetSysColor`).
 
 ---
 
+## The File menu: information in
+
+Every app needs a way to get information in. The File menu is that
+contract, stated once as **data** in `app.rs`:
+
+```rust
+pub const MENU: &[MenuItem] = &[
+    MenuItem { label: "New",     shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
+    MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
+    // Save (Ctrl+S) and Exit follow; see app.rs.
+];
+```
+
+The rule: **the menu is data; the floor only translates.** `win/menu.rs`
+builds both the `HMENU` and the accelerator table from `MENU`, so labels,
+ids and shortcuts cannot drift — ids are the array index plus one, the
+same numbering `command()` inverts. The floor never names a label, an id
+or a key. To add an item: one line in `MENU`, one arm in `handle_command`.
+
+Three Win32 facts make it work, each a [PAIN] in `menu.rs`:
+
+- **Ctrl combinations never arrive as `WM_CHAR`** ([PAIN] #16). Only an
+  accelerator table makes Ctrl+S mean "save" rather than "'s'. The pump
+  calls `TranslateAcceleratorW` *before* `TranslateMessage`, or the key
+  leaks through as a character.
+- **`AppendMenuW`'s arguments are positional** ([PAIN] #17): the first is
+  *which list*, the flags say *what kind*. rusty-notepad built a "File"
+  item under Exit by getting this wrong.
+- **With `MF_POPUP`, the type system lies** ([PAIN] #18): the popup's
+  `HMENU` rides in the `usize` slot, the last argument is the label.
+
+Commands whose whole meaning is platform work — `Open`, `Save`, `Exit` —
+are intercepted by the floor's `WM_COMMAND` arm and never reach the app's
+pure handler as work: `Exit` calls `DestroyWindow`; `Open`/`Save` are the
+file I/O sub-system's to implement, and return `Effect::Nothing` until
+then. `New` is the model: a pure rule with a test.
+
+---
+
+## Layout
+
 ## Layout
 
 ```
@@ -145,6 +186,7 @@ src/
 └── win/           the floor: the only directory that names Win32
     ├── mod.rs       register the class, create the window, message loop
     ├── airlock.rs   WndProc, and where effects become Win32 calls
+    ├── menu.rs      the File menu, built from the app's data
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
     ├── theme.rs     the theme probes: registry + SPI, as plain data
     └── d2d.rs       the rendering floor: Direct2D + DirectWrite
@@ -186,6 +228,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | Something drawn | a field on `Frame` in `paint.rs`, drawn in `d2d.rs`'s `draw` |
 | Text you must query (caret, selection, scroll) | a query on the retained `IDWriteTextLayout` in `d2d.rs` |
 | A color | `app.rs` palettes and `theme_for`; never a literal in `d2d.rs` |
+| A menu item | one line in `app.rs`'s `MENU`, one arm in `handle_command`; the floor builds the rest |
+| A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 
 ---
@@ -211,6 +255,9 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 13 | D2D names `DrawText`, GDI named `DrawTextW`; module membership moves between crate versions | `win/d2d.rs` | documented: check the generated source, not memory |
 | 14 | The light/dark choice lives in the registry (`AppsUseLightTheme`), not in any exported Win32 call; the WinRT alternative needs a COM apartment | `win/theme.rs` | documented (`RegGetValueW` + `RRF_RT_REG_DWORD`) |
 | 15 | `WM_SETTINGCHANGE`'s lParam masquerades as a pointer to UTF-16 naming the setting (`"ImmersiveColorSet"`) | `win/airlock.rs` | **handled** (bounded decode; `None` = not ours) |
+| 16 | Ctrl combinations never arrive as `WM_CHAR`; only an accelerator table makes Ctrl+S mean "save" and not "type s" | `win/menu.rs`, `win/mod.rs` | **fixed** (`TranslateAcceleratorW` before `TranslateMessage`) |
+| 17 | `AppendMenuW`'s first argument is *which list*; the flags say *what kind of item* | `win/menu.rs` | documented; the floor only translates `MENU` |
+| 18 | With `MF_POPUP`, the popup's `HMENU` rides in the `usize` slot and the last argument is the label — the signature says otherwise | `win/menu.rs` | **handled** (commented at the call) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit

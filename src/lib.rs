@@ -16,6 +16,9 @@
 //   win::theme     the theme probes. Reads the user's settings as plain
 //                  data (`ThemeChoice`); the app's palettes and
 //                  `theme_for` decide what they mean.
+//   win::menu      the menu. Builds the bar and the accelerator table from
+//                  the app's `MENU` data, so labels, ids and shortcuts
+//                  cannot drift.
 //
 // The rule that shapes everything: **the app decides, the floor acts.**
 // Handlers in `app` take `&mut AppState` and return an `Effect` — an

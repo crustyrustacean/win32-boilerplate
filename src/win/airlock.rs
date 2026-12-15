@@ -33,15 +33,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW, CREATESTRUCTW,
-    GWLP_USERDATA, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE,
+    DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
+    CREATESTRUCTW, GWLP_USERDATA, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::d2d::D2dRenderer;
+use super::menu::Menu;
 use super::paint;
 use super::theme;
-use crate::app::{self, AppState, Effect};
+use crate::app::{self, AppState, Command, Effect};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -50,6 +51,8 @@ use crate::app::{self, AppState, Effect};
 pub(super) struct WindowBundle {
     pub state: AppState,
     pub renderer: D2dRenderer,
+    /// The menu bar and its accelerators; the pump reads `accel()`.
+    pub menu: Menu,
 }
 
 /// The bundle pointer parked in the window, recovered per message.
@@ -217,6 +220,30 @@ unsafe fn dispatch(
             // system receives this broadcast.
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
+
+        // A menu item or accelerator fired. LOWORD(wparam) is the id the
+        // floor assigned from app::MENU's position; `app::command` inverts
+        // it. Three commands' whole meaning is platform work, so the floor
+        // intercepts them HERE and never asks the app to do what it cannot:
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u16;
+            match app::command(id) {
+                Some(Command::Exit) => {
+                    // The X button and Alt+F4 take this same path below
+                    // (WM_CLOSE); the menu just gets there by name.
+                    // SAFETY: plain Win32 call.
+                    unsafe { DestroyWindow(hwnd)? };
+                }
+                Some(command) => {
+                    let effect = bundle.with(|s| app::handle_command(s, command));
+                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                }
+                None => {
+                    // Not ours: an id from some other source. Fall through.
+                }
+            }
+            Ok(LRESULT(0))
         }
 
         // Only the app posts WM_QUIT. DefWindowProcW never does.
