@@ -59,7 +59,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_numerics::Vector2;
 
-use crate::app;
+use crate::app::{self, Rgba, Theme};
 
 const MARGIN: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 60.0;
@@ -67,12 +67,20 @@ const HEADER_TOP: f32 = 14.0;
 const MARKER_RADIUS: f32 = 12.0;
 const FONT_SIZE: f32 = 18.0;
 
-// D2D colors are sRGB floats, RGBA — not GDI's BGR COLORREF. Nothing in the
-// type says so; the names have to. (Former [PAIN] #5, retired with GDI.)
-const PAPER: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.94, g: 0.94, b: 0.94, a: 1.0 };
-const HEADER: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.13, g: 0.63, b: 0.91, a: 1.0 };
-const MARKER: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.00, g: 0.84, b: 0.00, a: 1.0 };
-const INK: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+// Colors used to be constants here (former [PAIN] #5). They are now the
+// app's decision: `Frame` carries the resolved `Theme`, and the brushes
+// are recolored per frame in `draw`. The conversion at the boundary keeps
+// the app layer free of D2D types.
+
+/// u8 RGBA, the app's currency, to f32 RGBA, D2D's.
+fn color(c: Rgba) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.0 as f32 / 255.0,
+        g: c.1 as f32 / 255.0,
+        b: c.2 as f32 / 255.0,
+        a: c.3 as f32 / 255.0,
+    }
+}
 
 /// What one frame draws, copied out of the app state. Painting uses only
 /// this, so it holds no reference into the state (the reentrancy rule).
@@ -80,6 +88,9 @@ pub(super) struct Frame {
     /// Wide string: DirectWrite layouts take UTF-16.
     header_text: Vec<u16>,
     last_click: Option<(i32, i32)>,
+    /// The resolved palette for this frame - the app's color decision,
+    /// carried across the boundary as owned data, never a reference.
+    theme: Theme,
 }
 
 /// Snapshots the state. Called inside a short borrow; borrows nothing.
@@ -87,6 +98,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
     Frame {
         header_text: app::header_text(state).encode_utf16().collect(),
         last_click: state.last_click,
+        theme: state.theme,
     }
 }
 
@@ -165,11 +177,14 @@ impl D2dRenderer {
             // SAFETY: rt is live; None properties means defaults.
             unsafe { rt.CreateSolidColorBrush(&c, None) }
         };
+        // Neutral seed colors; draw() recolors from the frame's theme
+        // before anything is drawn, so what is set here is never seen.
+        let neutral = D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
         self.target = Some(Target {
-            header: brush(HEADER)?,
-            body: brush(PAPER)?,
-            marker: brush(MARKER)?,
-            ink: brush(INK)?,
+            header: brush(neutral)?,
+            body: brush(neutral)?,
+            marker: brush(neutral)?,
+            ink: brush(neutral)?,
             rt,
         });
         Ok(())
@@ -225,8 +240,15 @@ impl D2dRenderer {
         // Nothing from here to EndDraw may return early. ([PAIN] #12.)
         // SAFETY: target, brushes and layout are live.
         unsafe {
+            // Recolor from this frame's theme: the brushes are reused
+            // across frames, their colors are not. (The alternative -
+            // a brush per color per frame - was the GDI habit, retired.)
+            target.header.SetColor(&color(frame.theme.header));
+            target.body.SetColor(&color(frame.theme.paper));
+            target.marker.SetColor(&color(frame.theme.marker));
+            target.ink.SetColor(&color(frame.theme.header_text));
             target.rt.BeginDraw();
-            target.rt.Clear(Some(&PAPER));
+            target.rt.Clear(Some(&color(frame.theme.paper)));
             target.rt.FillRectangle(
                 &D2D_RECT_F { left: 0.0, top: 0.0, right: f32::MAX, bottom: HEADER_HEIGHT },
                 &target.header,
@@ -337,7 +359,7 @@ mod tests {
     #[test]
     fn a_layout_is_built_without_a_target() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None };
+        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, theme: app::LIGHT };
         r.layout(&f, 300.0, 300.0).expect("layout");
         assert!(r.layout.is_some());
     }
@@ -350,6 +372,7 @@ mod tests {
         let f = Frame {
             header_text: "the quick brown fox".encode_utf16().collect(),
             last_click: None,
+            theme: app::LIGHT,
         };
         r.layout(&f, 120.0, 300.0).expect("layout"); // narrow enough to wrap
         let layout = r.layout.as_ref().unwrap();

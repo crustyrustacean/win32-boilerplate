@@ -3,7 +3,8 @@
 A minimal **native Win32 app in Rust**: no framework, no wrapper crate, only
 the Microsoft [`windows`](https://crates.io/crates/windows) bindings over the
 real API. It opens a window, paints it with **Direct2D**, shapes its text
-with **DirectWrite**, takes input, and shuts down cleanly.
+with **DirectWrite**, follows the system light/dark and High Contrast
+settings, takes input, and shuts down cleanly.
 
 It is both a **starter** (copy it, rename the window class, start deleting)
 and a **tour**: every line that bit while writing it has a short comment.
@@ -104,6 +105,36 @@ caret, selection and scroll from exactly this surface.
 
 ---
 
+## Theming
+
+The palette is the app's decision; the OS only reports preference. The
+split, exactly like everything else in this crate:
+
+- `app.rs` owns **what the colors mean**: `Rgba` (u8 RGBA, `Eq`, so
+  palettes compare in tests), the `LIGHT` / `DARK` / `HIGH_CONTRAST`
+  palettes, and `theme_for` — where High Contrast beats dark beats light.
+- `win/theme.rs` owns **what the user wants**: reads the registry boolean
+  ([PAIN] #14) and `SPI_GETHIGHCONTRAST`, and returns a plain
+  `ThemeChoice`. It also sets the dark title bar via
+  `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)`, best-effort.
+- `win/airlock.rs` owns **the notification**: `WM_SETTINGCHANGE`'s lParam
+  is a masquerading pointer to UTF-16 ([PAIN] #15); `"ImmersiveColorSet"`
+  means a theme flip. The arm re-probes, calls
+  `app::handle_settings_changed`, and repaints only if the palette
+  actually changed — settings broadcasts echo, and an echo must not
+  repaint the world.
+
+The flow: `run` seeds the state's theme before the window is shown (no
+flash of the wrong theme), `Frame` carries the resolved `Theme` to the
+renderer as owned data, and `draw` recolors its four long-lived brushes
+per frame (`SetColor`) — the brushes are reused, their colors are not.
+
+Deferred, deliberately: `UISettings::GetColorValue` for the accent
+palette (needs a COM apartment), a menu toggle to override "follow
+system", and reading the real system High Contrast colors (`GetSysColor`).
+
+---
+
 ## Layout
 
 ```
@@ -115,6 +146,7 @@ src/
     ├── mod.rs       register the class, create the window, message loop
     ├── airlock.rs   WndProc, and where effects become Win32 calls
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
+    ├── theme.rs     the theme probes: registry + SPI, as plain data
     └── d2d.rs       the rendering floor: Direct2D + DirectWrite
 ```
 
@@ -153,6 +185,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A response to a window message | an arm in `airlock.rs`'s `dispatch` |
 | Something drawn | a field on `Frame` in `paint.rs`, drawn in `d2d.rs`'s `draw` |
 | Text you must query (caret, selection, scroll) | a query on the retained `IDWriteTextLayout` in `d2d.rs` |
+| A color | `app.rs` palettes and `theme_for`; never a literal in `d2d.rs` |
+| A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 
 ---
 
@@ -175,6 +209,8 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 11 | `GetMessageW` returns **-1 on error**, not just 0 on quit | `win/mod.rs` | **fixed** (`<= 0`) |
 | 12 | D2D's `BeginDraw`/`EndDraw` do not validate the update region; GDI's `BeginPaint`/`EndPaint` did it for you | `win/d2d.rs` | **fixed** (`ValidateRect` after the frame, before `EndDraw`) |
 | 13 | D2D names `DrawText`, GDI named `DrawTextW`; module membership moves between crate versions | `win/d2d.rs` | documented: check the generated source, not memory |
+| 14 | The light/dark choice lives in the registry (`AppsUseLightTheme`), not in any exported Win32 call; the WinRT alternative needs a COM apartment | `win/theme.rs` | documented (`RegGetValueW` + `RRF_RT_REG_DWORD`) |
+| 15 | `WM_SETTINGCHANGE`'s lParam masquerades as a pointer to UTF-16 naming the setting (`"ImmersiveColorSet"`) | `win/airlock.rs` | **handled** (bounded decode; `None` = not ours) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit

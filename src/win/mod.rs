@@ -23,6 +23,7 @@
 mod airlock;
 mod d2d;
 mod paint;
+mod theme;
 
 use windows::core::{HSTRING, Result, w};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -34,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
-use crate::app::AppState;
+use crate::app::{self, AppState};
 use airlock::WindowBundle;
 use d2d::D2dRenderer;
 
@@ -56,6 +57,15 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
     // text format here, render target only once there is a window to bind
     // one to.
     let renderer = D2dRenderer::new()?;
+
+    // The app decides what the user's settings mean; the floor probes
+    // (win/theme.rs) and reports plain data. Seeding the state here means
+    // the FIRST paint is already in the user's palette - no flash of the
+    // wrong theme.
+    let mut state = state;
+    state.theme = app::theme_for(theme::read());
+    // The chrome decision, captured before the state moves into the bundle.
+    let dark_chrome = state.theme == app::DARK;
 
     // SAFETY: plain Win32 calls with checked arguments.
     unsafe {
@@ -98,6 +108,9 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
             Some(hinstance.into()),
             Some(Box::into_raw(bundle).cast()),
         )?;
+        // The title bar follows the palette before the window is shown, so
+        // the chrome never flashes light.
+        theme::set_dark_mode(hwnd, dark_chrome);
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
     }

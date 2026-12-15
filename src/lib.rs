@@ -13,6 +13,9 @@
 //   win::d2d       the rendering floor. Direct2D draws, DirectWrite shapes.
 //                  One type, `D2dRenderer`; its retained text layout is the
 //                  hook for caret, selection, and scrolling.
+//   win::theme     the theme probes. Reads the user's settings as plain
+//                  data (`ThemeChoice`); the app's palettes and
+//                  `theme_for` decide what they mean.
 //
 // The rule that shapes everything: **the app decides, the floor acts.**
 // Handlers in `app` take `&mut AppState` and return an `Effect` — an

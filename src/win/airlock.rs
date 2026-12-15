@@ -34,12 +34,14 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW, CREATESTRUCTW,
-    GWLP_USERDATA, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SIZE,
+    GWLP_USERDATA, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::d2d::D2dRenderer;
 use super::paint;
-use crate::app::{self, AppState, Effect};
+use super::theme;
+use crate::app::{self, AppState, Effect, ThemeChoice};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -188,6 +190,32 @@ unsafe fn dispatch(
             Ok(LRESULT(0))
         }
 
+        // A system setting changed. lParam masquerades as a pointer to
+        // UTF-16 naming the setting ([PAIN] #15); "ImmersiveColorSet"
+        // means a theme change. Re-probe, ask the app, repaint on change.
+        // Other settings fall through - the arm is the funnel for ALL of
+        // them, per handle_settings_changed's contract.
+        WM_SETTINGCHANGE => {
+            let setting = decode_setting_name(lparam);
+            if setting.as_deref() == Some("ImmersiveColorSet") {
+                let choice = theme::read();
+                let effect = bundle.with(|s| app::handle_settings_changed(s, choice));
+                if let Some(effect) = effect {
+                    // The chrome follows the palette (title bar), outside
+                    // the effects engine on purpose: it is a direct answer
+                    // to this message, not a general Effect.
+                    if let Some(dark) = effect_is_dark(&effect, choice) {
+                        theme::set_dark_mode(hwnd, dark);
+                    }
+                    execute(hwnd, effect);
+                }
+            }
+            // Must always reach the default procedure: every window in the
+            // system receives this broadcast.
+            // SAFETY: plain Win32 call.
+            Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
+
         // Only the app posts WM_QUIT. DefWindowProcW never does.
         WM_DESTROY => {
             // SAFETY: plain Win32 call.
@@ -215,6 +243,33 @@ unsafe fn dispatch(
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
+    }
+}
+
+/// The setting name a WM_SETTINGCHANGE broadcast carries, decoded from the
+/// lParam pointer ([PAIN] #15). None when absent or unrepresentable - and
+/// every arm decision treats None as "not ours".
+fn decode_setting_name(lparam: LPARAM) -> Option<String> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: per the broadcast contract, lParam points at UTF-16 data
+    // owned by the sender for the duration of the call. A bounded read:
+    // up to 256 units, stopping at the terminator.
+    let wide = unsafe {
+        let ptr = lparam.0 as *const u16;
+        (0..256).map(|i| *ptr.add(i)).take_while(|&u| u != 0).collect::<Vec<u16>>()
+    };
+    String::from_utf16(&wide).ok()
+}
+
+/// The dark-mode value for the chrome, when the effect calls for one.
+/// Paint-only effects with a dark palette set the dark title bar; Nothing
+/// leaves it alone (an echo must not flip chrome back).
+fn effect_is_dark(effect: &Effect, choice: ThemeChoice) -> Option<bool> {
+    match effect {
+        Effect::Repaint => Some(choice.dark && !choice.high_contrast),
+        Effect::Nothing => None,
     }
 }
 

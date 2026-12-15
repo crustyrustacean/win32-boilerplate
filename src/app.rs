@@ -9,9 +9,14 @@
 //
 // - [`AppState`]     the state; the window is a pure function of it
 // - [`Effect`]       what a handler asks the floor to do
+// - [`Rgba`]         a color as data
+// - [`Theme`]        a named palette; LIGHT / DARK / HIGH_CONTRAST below
+// - [`ThemeChoice`]  what the floor reports about the user's settings
+// - [`theme_for`]    pure: pick the palette for a ThemeChoice
 // - [`handle_resize`]  the window was resized (pixels)
 // - [`handle_click`]   the user clicked (client pixels)
 // - [`header_text`]    the text the header strip shows
+// - [`handle_settings_changed`]  the user changed a system setting
 //
 // Contract for every handler: take `&mut AppState`, return an `Effect` -
 // what should happen, never how. `src/win/` decides how.
@@ -22,6 +27,88 @@
 
 #![forbid(unsafe_code)]
 
+// ---------------------------------------------------------------------------
+// Theme
+//
+// A theme is a decision the app makes; the OS only reports what the user
+// prefers (win/theme.rs probes, this module decides). Colors are u8 RGBA so
+// palettes compare with `==` in tests and convert to D2D floats at the
+// boundary - owned data crossing, as everywhere else in this crate.
+// ---------------------------------------------------------------------------
+
+/// A color: red, green, blue, alpha, 0-255 each.
+///
+/// Not a Win32 type on purpose. GDI's COLORREF was BGR with no note in the
+/// type (former \[PAIN\] #5); this one is RGBA, documented, and `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+/// A named palette: every color the window draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    /// The window's background, the "paper".
+    pub paper: Rgba,
+    /// Text and the caret-color reserve, drawn on the paper.
+    pub ink: Rgba,
+    /// The header strip's background.
+    pub header: Rgba,
+    /// Text drawn on the header strip.
+    pub header_text: Rgba,
+    /// The click marker.
+    pub marker: Rgba,
+}
+
+/// The classic Windows light palette.
+pub const LIGHT: Theme = Theme {
+    paper: Rgba(240, 240, 240, 255),
+    ink: Rgba(16, 16, 16, 255),
+    header: Rgba(33, 160, 232, 255),
+    header_text: Rgba(255, 255, 255, 255),
+    marker: Rgba(255, 215, 0, 255),
+};
+
+/// The dark palette, for the user's `AppsUseLightTheme = 0`.
+pub const DARK: Theme = Theme {
+    paper: Rgba(32, 32, 32, 255),
+    ink: Rgba(240, 240, 240, 255),
+    header: Rgba(20, 70, 120, 255),
+    header_text: Rgba(240, 240, 240, 255),
+    marker: Rgba(255, 215, 0, 255),
+};
+
+/// The high-contrast palette, per the accessibility guidance: pure black on
+/// white, bold accent. Built from scratch, not from the system palette -
+/// a deliberate simplification for this starter.
+pub const HIGH_CONTRAST: Theme = Theme {
+    paper: Rgba(0, 0, 0, 255),
+    ink: Rgba(255, 255, 255, 255),
+    header: Rgba(0, 0, 255, 255),
+    header_text: Rgba(255, 255, 255, 255),
+    marker: Rgba(255, 255, 0, 255),
+};
+
+/// What the floor learned from the user's settings. Plain data: `app`
+/// cannot name the registry, and the floor cannot decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeChoice {
+    /// The user asked for dark apps (registry `AppsUseLightTheme = 0`).
+    pub dark: bool,
+    /// High Contrast mode is on (`SPI_GETHIGHCONTRAST`).
+    pub high_contrast: bool,
+}
+
+/// The palette for a [`ThemeChoice`]. High Contrast wins: accessibility
+/// beats preference.
+pub fn theme_for(choice: ThemeChoice) -> Theme {
+    if choice.high_contrast {
+        HIGH_CONTRAST
+    } else if choice.dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
 /// The state of the app, as distinct from the state of the window: no
 /// handles, no pixels, no windowing types. Every field is data a test can
 /// construct and inspect.
@@ -29,7 +116,7 @@
 /// The window is a pure function of this: `WM_PAINT` renders from it and
 /// nothing else, and no handler ever draws in response to input - handlers
 /// mutate this and return an [`Effect`].
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AppState {
     /// Clicks so far.
     pub clicks: u32,
@@ -37,6 +124,18 @@ pub struct AppState {
     pub last_click: Option<(i32, i32)>,
     /// Client size in pixels, kept current on resize.
     pub size: (u32, u32),
+    /// The palette the window is drawn with. Set at startup from the
+    /// user's settings and on every `WM_SETTINGCHANGE` that means a theme
+    /// change; the window is a pure function of it like everything else.
+    pub theme: Theme,
+}
+
+/// A fresh app: no clicks, no size, and the light palette - the explicit
+/// decision `#[derive(Default)]` would have papered over with black.
+impl Default for AppState {
+    fn default() -> Self {
+        Self { clicks: 0, last_click: None, size: (0, 0), theme: LIGHT }
+    }
 }
 
 /// What a handler asks the floor to do: an intention, not an action. The
@@ -78,6 +177,23 @@ pub fn header_text(s: &AppState) -> String {
     format!("Native Win32 from Rust \u{2014} clicks: {}", s.clicks)
 }
 
+/// The user changed a system setting. `choice` is the floor's fresh probe
+/// (win/theme.rs); the app decides what it means.
+///
+/// Returns [`Effect::Repaint`] only when the palette actually changed, so
+/// an unrelated settings broadcast does not repaint the world. A future
+/// setting (locale, text scaling) extends this handler; it does not get a
+/// new message arm.
+pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect {
+    let theme = theme_for(choice);
+    if s.theme == theme {
+        Effect::Nothing
+    } else {
+        s.theme = theme;
+        Effect::Repaint
+    }
+}
+
 // No window needed: call a handler, check the state and the effect.
 #[cfg(test)]
 mod tests {
@@ -105,6 +221,27 @@ mod tests {
         let mut s = AppState::default();
         assert_eq!(handle_resize(&mut s, 640, 480), Effect::Nothing);
         assert_eq!(s.size, (640, 480));
+    }
+
+    #[test]
+    fn high_contrast_beats_dark_which_beats_light() {
+        assert_eq!(theme_for(ThemeChoice { dark: false, high_contrast: false }), LIGHT);
+        assert_eq!(theme_for(ThemeChoice { dark: true, high_contrast: false }), DARK);
+        assert_eq!(theme_for(ThemeChoice { dark: false, high_contrast: true }), HIGH_CONTRAST);
+        assert_eq!(theme_for(ThemeChoice { dark: true, high_contrast: true }), HIGH_CONTRAST);
+    }
+
+    #[test]
+    fn a_theme_change_repaints_and_an_echo_does_not() {
+        let mut s = AppState { theme: LIGHT, ..Default::default() };
+        // The user flips to dark: state changes, repaint requested.
+        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: false }), Effect::Repaint);
+        assert_eq!(s.theme, DARK);
+        // The same broadcast again (apps get echoes): no repaint.
+        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: false }), Effect::Nothing);
+        // High Contrast wins over the running dark theme.
+        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: true }), Effect::Repaint);
+        assert_eq!(s.theme, HIGH_CONTRAST);
     }
 
     #[test]
