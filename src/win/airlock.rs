@@ -272,7 +272,14 @@ unsafe fn dispatch(
         // them, per handle_settings_changed's contract.
         WM_SETTINGCHANGE => {
             let setting = decode_setting_name(lparam);
-            if setting.as_deref() == Some("ImmersiveColorSet") {
+            // Two settings mean a palette change: the light/dark flip
+            // ("ImmersiveColorSet") and the High Contrast toggle (which
+            // Windows announces as "Accessibility" on some builds and
+            // "HighContrast" on others). Either way the app is asked the
+            // same question - what do the settings mean now - and repaints
+            // only if the answer changed.
+            let means_palette = matches!(setting.as_deref(), Some("ImmersiveColorSet" | "Accessibility" | "HighContrast"));
+            if means_palette {
                 let choice = theme::read();
                 let effect = bundle.with(|s| app::handle_settings_changed(s, choice));
                 if let Some(effect) = effect {

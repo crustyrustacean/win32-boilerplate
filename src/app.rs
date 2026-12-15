@@ -435,6 +435,9 @@ pub const DARK: Theme = Theme {
 /// The high-contrast palette, per the accessibility guidance: pure black on
 /// white, bold accent. Built from scratch, not from the system palette -
 /// a deliberate simplification for this starter.
+/// The High Contrast palette of LAST RESORT: what to use when High
+/// Contrast is on and the user's system colors could not be read. The
+/// real colors come from `GetSysColor` via [`ThemeChoice::system`].
 pub const HIGH_CONTRAST: Theme = Theme {
     paper: Rgba(0, 0, 0, 255),
     ink: Rgba(255, 255, 255, 255),
@@ -451,13 +454,28 @@ pub struct ThemeChoice {
     pub dark: bool,
     /// High Contrast mode is on (`SPI_GETHIGHCONTRAST`).
     pub high_contrast: bool,
+    /// In High Contrast: the user's own system colors (`GetSysColor`),
+    /// as a palette. `None` otherwise, or if the floor could not read
+    /// them - then the fallback is ours.
+    pub system: Option<Theme>,
+}
+
+impl ThemeChoice {
+    /// Light, no High Contrast, no system palette.
+    pub const LIGHT: ThemeChoice = ThemeChoice { dark: false, high_contrast: false, system: None };
+
+    /// Dark, no High Contrast, no system palette.
+    pub const DARK: ThemeChoice = ThemeChoice { dark: true, high_contrast: false, system: None };
 }
 
 /// The palette for a [`ThemeChoice`]. High Contrast wins: accessibility
-/// beats preference.
+/// beats preference. And in High Contrast the colors are the USER's, not
+/// ours - they chose them in Windows settings, often to a specific need
+/// (a yellow-on-black reader, say) - so `system` is used when the floor
+/// could read it, and [`HIGH_CONTRAST`] is only the fallback.
 pub fn theme_for(choice: ThemeChoice) -> Theme {
     if choice.high_contrast {
-        HIGH_CONTRAST
+        choice.system.unwrap_or(HIGH_CONTRAST)
     } else if choice.dark {
         DARK
     } else {
@@ -888,22 +906,37 @@ c".to_owned();
 
     #[test]
     fn high_contrast_beats_dark_which_beats_light() {
-        assert_eq!(theme_for(ThemeChoice { dark: false, high_contrast: false }), LIGHT);
-        assert_eq!(theme_for(ThemeChoice { dark: true, high_contrast: false }), DARK);
-        assert_eq!(theme_for(ThemeChoice { dark: false, high_contrast: true }), HIGH_CONTRAST);
-        assert_eq!(theme_for(ThemeChoice { dark: true, high_contrast: true }), HIGH_CONTRAST);
+        assert_eq!(theme_for(ThemeChoice::LIGHT), LIGHT);
+        assert_eq!(theme_for(ThemeChoice::DARK), DARK);
+        let hc = |dark| ThemeChoice { dark, high_contrast: true, system: None };
+        assert_eq!(theme_for(hc(false)), HIGH_CONTRAST);
+        assert_eq!(theme_for(hc(true)), HIGH_CONTRAST);
+    }
+
+    #[test]
+    fn in_high_contrast_the_users_own_colors_win() {
+        // The floor read the user's system colors: those ARE the palette,
+        // whatever our fallback says - they were chosen for a need.
+        let theirs = Theme { paper: Rgba(1, 2, 3, 255), ..HIGH_CONTRAST };
+        let hc = ThemeChoice { dark: false, high_contrast: true, system: Some(theirs) };
+        assert_eq!(theme_for(hc), theirs);
+        // Outside High Contrast the system palette is irrelevant even if
+        // a stale one were passed: the user's light/dark choice rules.
+        let not_hc = ThemeChoice { dark: true, high_contrast: false, system: Some(theirs) };
+        assert_eq!(theme_for(not_hc), DARK);
     }
 
     #[test]
     fn a_theme_change_repaints_and_an_echo_does_not() {
         let mut s = AppState { theme: LIGHT, ..Default::default() };
         // The user flips to dark: state changes, repaint requested.
-        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: false }), Effect::Repaint);
+        assert_eq!(handle_settings_changed(&mut s, ThemeChoice::DARK), Effect::Repaint);
         assert_eq!(s.theme, DARK);
         // The same broadcast again (apps get echoes): no repaint.
-        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: false }), Effect::Nothing);
+        assert_eq!(handle_settings_changed(&mut s, ThemeChoice::DARK), Effect::Nothing);
         // High Contrast wins over the running dark theme.
-        assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: true }), Effect::Repaint);
+        let hc = ThemeChoice { dark: true, high_contrast: true, system: None };
+        assert_eq!(handle_settings_changed(&mut s, hc), Effect::Repaint);
         assert_eq!(s.theme, HIGH_CONTRAST);
     }
 

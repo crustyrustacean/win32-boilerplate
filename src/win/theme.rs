@@ -47,7 +47,38 @@ pub fn read() -> ThemeChoice {
         .map(|v| v == 0)
         .unwrap_or(false);
     let high_contrast = high_contrast_on();
-    ThemeChoice { dark, high_contrast }
+    // In High Contrast the palette is the USER's, from Windows' own
+    // settings - they chose those colors for a reason. Read them while
+    // HC is on; `None` otherwise (and the app uses its own palettes).
+    let system = high_contrast.then(system_palette);
+    ThemeChoice { dark, high_contrast, system }
+}
+
+/// The user's High Contrast colors, mapped onto the app's palette.
+///
+/// The mapping is the floor's to make because it is about WINDOWS' color
+/// roles, not about what the app wants: the window is COLOR_WINDOW, its
+/// text COLOR_WINDOWTEXT, the header is the "button face" chrome with
+/// its own text, and the marker is the highlight (the one color HC users
+/// expect to stand out). [PAIN] #8 again: GetSysColor returns a COLORREF,
+/// which is 0x00BBGGRR - blue first.
+fn system_palette() -> crate::app::Theme {
+    use crate::app::{Rgba, Theme};
+    use windows::Win32::Graphics::Gdi::{
+        GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    };
+    // SAFETY: plain Win32 call; cannot fail (returns a color for any index).
+    let rgba = |index| {
+        let c = unsafe { GetSysColor(index) };
+        Rgba((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8, 255)
+    };
+    Theme {
+        paper: rgba(COLOR_WINDOW),
+        ink: rgba(COLOR_WINDOWTEXT),
+        header: rgba(COLOR_BTNFACE),
+        header_text: rgba(COLOR_BTNTEXT),
+        marker: rgba(COLOR_HIGHLIGHT),
+    }
 }
 
 /// Sets the window chrome (title bar / caption) to dark. Best-effort: the

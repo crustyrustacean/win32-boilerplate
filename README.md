@@ -129,6 +129,14 @@ flash of the wrong theme), `Frame` carries the resolved `Theme` to the
 renderer as owned data, and `draw` recolors its four long-lived brushes
 per frame (`SetColor`) — the brushes are reused, their colors are not.
 
+In High Contrast the palette is no longer ours: `theme::read` maps the
+user's own system colors (`GetSysColor`: window, window text, button
+face, button text, highlight) onto the app's five roles, and the app
+uses them. `HIGH_CONTRAST` is only the fallback for an HC mode whose
+colors could not be read. The High Contrast toggle is now followed live,
+too - it arrives as `WM_SETTINGCHANGE` with `"Accessibility"` or
+`"HighContrast"`, not the palette's `"ImmersiveColorSet"`.
+
 Deferred, deliberately: `UISettings::GetColorValue` for the accent
 palette (needs a COM apartment), a menu toggle to override "follow
 system", and reading the real system High Contrast colors (`GetSysColor`).
