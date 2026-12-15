@@ -311,6 +311,22 @@ fetched body. The renderer now has a document area: the text laid out
 below the header in its own `IDWriteTextFormat`, clipped to the body so
 a long document cannot paint over the header or past the edge.
 
+### The status bar
+
+The window has three regions: the header strip (the app's name), the
+body (the document), and a status bar along the bottom. The status bar
+is where transient facts live - "fetching...", "2 lines, 577
+characters", "dark" - each a pane from `status_text`, a pure function
+in `app.rs` with a test. The first pane is the busy state and is simply
+absent when idle: a status bar that always says "Ready" is a status bar
+nobody reads.
+
+The title and the status bar split the work: the title (`title_text`)
+is what the document *is* - its name, whether it is dirty, whether work
+is in flight - because that is what the taskbar and Alt+Tab show; the
+status bar is what is happening *now*. Both are pure, both are tested,
+and the floor only draws them.
+
 The lesson is in the where-code-goes table above: **the window shows only
 what is in `Frame`.** Every new piece of state needs the last step - a
 `Frame` field and a draw call - or it does not exist as far as the user
@@ -469,7 +485,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | An error message | an `Incident` variant (what went wrong, as data) and a `describe` arm in `app.rs` — never a string in `win/` |
 | Anything slow | `Effect::Fetch`-style: the app decides, `bridge::spawn` runs it off-thread, the result arrives as a message, a pure handler decides what it means |
 | A new kind of background work | a job for `bridge::spawn` (a closure returning `Result<String>`); the bridge neither knows nor cares what it does |
-| Anything the user should see | a field on `Frame` (copied out of the state) and a draw call in `win/d2d.rs`. The window shows *only* what is in `Frame` - a handler that sets state but never reaches `Frame` is invisible, however correct it looks |
+| Anything the user should see | a field on `Frame` (copied out of the state) and a draw call in `win/d2d.rs`. |
+| Transient state ("fetching", a size, a mode) | a pane from `status_text` in `app.rs` - the status bar at the bottom of the window. The title is for the document (`title_text`); the status bar is for now | The window shows *only* what is in `Frame` - a handler that sets state but never reaches `Frame` is invisible, however correct it looks |
 
 ---
 

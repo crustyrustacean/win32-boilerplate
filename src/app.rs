@@ -16,7 +16,7 @@
 // - [`wants_dark_chrome`]  pure: does this palette call for dark chrome?
 // - [`handle_resize`]  the window was resized (pixels)
 // - [`handle_click`]   the user clicked (client pixels)
-// - [`title_text`], [`header_text`]    the window title and the header strip
+// - [`title_text`], [`header_text`], [`status_text`]    the window title, the header strip, the status bar
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
@@ -602,6 +602,36 @@ pub fn header_text(s: &AppState) -> String {
     format!("{} \u{2014} clicks: {}", APP_NAME, s.clicks)
 }
 
+/// The status bar: transient facts about the document and the app that
+/// do not belong in the title. Pure; the floor draws it in a strip at the
+/// bottom of the window.
+///
+/// This is where "what is the app doing right now" lives. The first
+/// pane is the busy state (empty when idle), so it never says "Ready" -
+/// a status bar that always says Ready is a status bar nobody reads.
+pub fn status_text(s: &AppState) -> Vec<String> {
+    let mut panes = Vec::with_capacity(3);
+    if s.fetching {
+        panes.push("fetching...".to_owned());
+    }
+    let (chars, lines) = s.doc.text.chars().fold((0usize, 1usize), |(c, l), ch| {
+        if ch == '\n' {
+            (c + 1, l + 1)
+        } else {
+            (c + 1, l)
+        }
+    });
+    panes.push(format!("{lines} line{}, {chars} characters", if lines == 1 { "" } else { "s" }));
+    panes.push(if s.theme == HIGH_CONTRAST {
+        "high contrast".to_owned()
+    } else if wants_dark_chrome(s.theme) {
+        "dark".to_owned()
+    } else {
+        "light".to_owned()
+    });
+    panes
+}
+
 /// The user changed a system setting. `choice` is the floor's fresh probe
 /// (win/theme.rs); the app decides what it means.
 ///
@@ -765,6 +795,24 @@ mod tests {
         s.doc = Doc { text: String::new(), path: Some("C:/notes.txt".into()), dirty: false };
         s.fetching = false;
         assert_eq!(title_text(&s), "notes.txt");
+    }
+
+    #[test]
+    fn the_status_bar_shows_busy_size_and_theme() {
+        let mut s = AppState::default();
+        // Idle: no busy pane at all.
+        assert_eq!(status_text(&s), ["1 line, 0 characters", "light"]);
+        s.fetching = true;
+        assert_eq!(status_text(&s)[0], "fetching...");
+        s.fetching = false;
+        s.doc.text = "a
+b
+c".to_owned();
+        assert_eq!(status_text(&s)[0], "3 lines, 5 characters");
+        s.theme = DARK;
+        assert_eq!(status_text(&s)[1], "dark");
+        s.theme = HIGH_CONTRAST;
+        assert_eq!(status_text(&s)[1], "high contrast");
     }
 
     #[test]

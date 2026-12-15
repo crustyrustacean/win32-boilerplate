@@ -49,7 +49,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
 };
-use windows::Win32::Graphics::DirectWrite::{
+use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_METRICS, 
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_NORMAL,
@@ -67,6 +67,9 @@ const HEADER_TOP: f32 = 14.0;
 const MARKER_RADIUS: f32 = 12.0;
 const HEADER_FONT_SIZE: f32 = 18.0;
 const DOC_FONT_SIZE: f32 = 14.0;
+/// The status strip at the bottom of the window, in DIPs.
+const STATUS_HEIGHT: f32 = 24.0;
+const STATUS_FONT_SIZE: f32 = 11.5;
 
 // Colors used to be constants here (former [PAIN] #5). They are now the
 // app's decision: `Frame` carries the resolved `Theme`, and the brushes
@@ -91,6 +94,8 @@ pub(super) struct Frame {
     last_click: Option<(i32, i32)>,
     /// The document's text, laid out below the header.
     doc_text: Vec<u16>,
+    /// The status bar's panes, left to right; each is its own layout.
+    status: Vec<Vec<u16>>,
     /// The resolved palette for this frame - the app's color decision,
     /// carried across the boundary as owned data, never a reference.
     theme: Theme,
@@ -102,6 +107,10 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
         header_text: app::header_text(state).encode_utf16().collect(),
         last_click: state.last_click,
         doc_text: state.doc.text.encode_utf16().collect(),
+        status: app::status_text(state)
+            .iter()
+            .map(|p| p.encode_utf16().collect())
+            .collect(),
         theme: state.theme,
     }
 }
@@ -115,6 +124,7 @@ pub(super) struct D2dRenderer {
     dwrite: IDWriteFactory,
     text_format: IDWriteTextFormat,
     doc_format: IDWriteTextFormat,
+    status_format: IDWriteTextFormat,
     // Device-dependent: dies with the GPU device, rebuilt on demand.
     target: Option<Target>,
     /// The laid-out text of the last frame. Device-independent, so it
@@ -123,6 +133,8 @@ pub(super) struct D2dRenderer {
     layout: Option<IDWriteTextLayout>,
     /// The document's layout, below the header. Same hook, bigger text.
     doc_layout: Option<IDWriteTextLayout>,
+    /// The status bar's panes, one layout each, in draw order.
+    status_layouts: Vec<IDWriteTextLayout>,
 }
 
 // Brushes are created from the target and die with it.
@@ -144,7 +156,18 @@ impl D2dRenderer {
         let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)? };
         let text_format = make_text_format(&dwrite, HEADER_FONT_SIZE)?;
         let doc_format = make_text_format(&dwrite, DOC_FONT_SIZE)?;
-        Ok(Self { d2d, dwrite, text_format, doc_format, target: None, layout: None, doc_layout: None })
+        let status_format = make_text_format(&dwrite, STATUS_FONT_SIZE)?;
+        Ok(Self {
+            d2d,
+            dwrite,
+            text_format,
+            doc_format,
+            status_format,
+            target: None,
+            layout: None,
+            doc_layout: None,
+            status_layouts: Vec::new(),
+        })
     }
 
     /// DIPs per inch: the target's if one exists, else the system default.
@@ -222,13 +245,28 @@ impl D2dRenderer {
             // height is the body's; a longer document is clipped (and is
             // scrolling's problem, not layout's).
             let body_top = HEADER_HEIGHT + MARGIN;
-            let doc_h = (height_dip - body_top - MARGIN).max(0.0);
+            let body_bottom = height_dip - STATUS_HEIGHT;
+            let doc_h = (body_bottom - body_top - MARGIN).max(0.0);
             self.doc_layout = Some(self.dwrite.CreateTextLayout(
                 &frame.doc_text,
                 &self.doc_format,
                 text_w,
                 doc_h,
             )?);
+            // The status panes: one layout each, no wrapping, the strip's
+            // height. (They are short by construction - app::status_text.)
+            self.status_layouts = frame
+                .status
+                .iter()
+                .map(|pane| {
+                    self.dwrite.CreateTextLayout(
+                        pane,
+                        &self.status_format,
+                        width_dip.max(0.0),
+                        STATUS_HEIGHT,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
         }
         Ok(())
     }
@@ -257,6 +295,11 @@ impl D2dRenderer {
         // SAFETY: the target was just ensured above.
         let target = self.target.as_ref().unwrap();
 
+        // The client size in DIPs: everything below is in DIPs, and the
+        // body and the status strip meet at this line.
+        let scale = 96.0 / self.dpi().0;
+        let frame_height = pixels.height as f32 * scale;
+        let frame_width = pixels.width as f32 * scale;
         // Nothing from here to EndDraw may return early. ([PAIN] #12.)
         // SAFETY: target, brushes and layout are live.
         unsafe {
@@ -278,7 +321,7 @@ impl D2dRenderer {
                     left: 0.0,
                     top: HEADER_HEIGHT,
                     right: f32::MAX,
-                    bottom: f32::MAX,
+                    bottom: frame_height - STATUS_HEIGHT,
                 },
                 &target.body,
             );
@@ -299,7 +342,7 @@ impl D2dRenderer {
                     left: 0.0,
                     top: HEADER_HEIGHT,
                     right: f32::MAX,
-                    bottom: f32::MAX,
+                    bottom: frame_height - STATUS_HEIGHT,
                 };
                 target.rt.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
                 let ink = target.rt.CreateSolidColorBrush(&color(frame.theme.ink), None)?;
@@ -312,10 +355,42 @@ impl D2dRenderer {
                 target.rt.PopAxisAlignedClip();
             }
 
+            // The status strip: a rule on top, the header's background
+            // (it is chrome, like the header), and the panes laid out
+            // left to right with a gap. A pane that would run past the
+            // edge is simply not drawn - a status bar never wraps.
+            let strip_top = frame_height - STATUS_HEIGHT;
+            target.rt.FillRectangle(
+                &D2D_RECT_F { left: 0.0, top: strip_top, right: f32::MAX, bottom: frame_height },
+                &target.header,
+            );
+            // The rule: a one-DIP line in the header's text colour, faded
+            // by drawing it with the ink brush at the theme's header_text
+            // - the same edge the header has against the body.
+            target.rt.FillRectangle(
+                &D2D_RECT_F { left: 0.0, top: strip_top, right: f32::MAX, bottom: strip_top + 1.0 },
+                &target.ink,
+            );
+            let mut x = MARGIN;
+            for pane in &self.status_layouts {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                pane.GetMetrics(&mut m)?;
+                let pane_w = m.widthIncludingTrailingWhitespace;
+                if x + pane_w > frame_width - MARGIN {
+                    break;
+                }
+                target.rt.DrawTextLayout(
+                    Vector2 { x, y: strip_top + (STATUS_HEIGHT - m.height) / 2.0 },
+                    pane,
+                    &target.ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                x += pane_w + MARGIN;
+            }
+
             // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels, and
             // the marker must sit where the click happened on any DPI.
             if let Some((x, y)) = frame.last_click {
-                let scale = 96.0 / self.dpi().0;
                 let (x, y, r) = (x as f32 * scale, y as f32 * scale + HEADER_HEIGHT, MARKER_RADIUS);
                 target.rt.FillRectangle(
                     &D2D_RECT_F {
@@ -402,7 +477,7 @@ mod tests {
     #[test]
     fn a_layout_is_built_without_a_target() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, doc_text: Vec::new(), theme: app::LIGHT };
+        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, doc_text: Vec::new(), status: Vec::new(), theme: app::LIGHT };
         r.layout(&f, 300.0, 300.0).expect("layout");
         assert!(r.layout.is_some());
     }
@@ -416,6 +491,7 @@ mod tests {
             header_text: "the quick brown fox".encode_utf16().collect(),
             last_click: None,
             doc_text: Vec::new(),
+            status: Vec::new(),
             theme: app::LIGHT,
         };
         r.layout(&f, 120.0, 300.0).expect("layout"); // narrow enough to wrap
