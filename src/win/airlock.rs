@@ -228,7 +228,7 @@ unsafe fn dispatch(
         }
 
         // A menu item or accelerator fired. LOWORD(wparam) is the id the
-        // floor assigned from app::MENU's position; `app::command` inverts
+        // floor assigned from app::MENUS' flattened position; `app::command` inverts
         // it. Three commands' whole meaning is platform work, so the floor
         // intercepts them HERE and never asks the app to do what it cannot:
         WM_COMMAND => {
@@ -254,13 +254,18 @@ unsafe fn dispatch(
                     let effect = bundle.with(|s| app::handle_command(s, Command::New));
                     execute(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
-                // Every Command is handled by name above. This arm is for
-                // `None` (an id from some other source) and must exist as
-                // a wildcard; a command added to app::MENU without an arm
-                // lands here and falls through - which does nothing, so
-                // the menu item is the tell that an arm is missing.
-                _ => {
-                    // Not ours: an id from some other source. Fall through.
+                // A pure app command (About, and whatever comes next):
+                // ask the app, act on the effect. Only the commands whose
+                // whole meaning IS platform work are intercepted by name
+                // above, so a new pure command needs no floor edit at all.
+                Some(command) => {
+                    let effect = bundle.with(|s| app::handle_command(s, command));
+                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                }
+                None => {
+                    // Not ours: an id from some other source.
+                    // SAFETY: plain Win32 call.
+                    return Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
                 }
             }
             Ok(LRESULT(0))

@@ -135,24 +135,39 @@ system", and reading the real system High Contrast colors (`GetSysColor`).
 
 ---
 
-## The File menu: information in
+## The menu bar: information in, and About
 
 Every app needs a way to get information in. The File menu is that
-contract, stated once as **data** in `app.rs`:
+contract; Help > About is the Windows convention for saying what the app
+is. Both are stated once as **data** in `app.rs`:
 
 ```rust
-pub const MENU: &[MenuItem] = &[
-    MenuItem { label: "New",     shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
-    MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
-    // Save (Ctrl+S) and Exit follow; see app.rs.
+pub const MENUS: &[Menu] = &[
+    Menu { name: "File", items: &[
+        MenuItem { label: "New",     shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
+        MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
+        // Save, Fetch example, Exit follow; see app.rs.
+    ]},
+    Menu { name: "Help", items: &[
+        MenuItem { label: "About...", shortcut: None, command: Command::About },
+    ]},
 ];
 ```
 
 The rule: **the menu is data; the floor only translates.** `win/menu.rs`
-builds both the `HMENU` and the accelerator table from `MENU`, so labels,
-ids and shortcuts cannot drift — ids are the array index plus one, the
-same numbering `command()` inverts. The floor never names a label, an id
-or a key. To add an item: one line in `MENU`, one arm in `handle_command`.
+builds both the `HMENU` and the accelerator table from `MENUS`, so labels,
+ids and shortcuts cannot drift — ids are the *flattened* item index plus
+one (across every menu, one counter), the same numbering `command()`
+inverts. The floor never names a label, an id or a key. To add an item:
+one line in `MENUS`, one arm in `handle_command`. To add a whole menu: one
+more `Menu` in the tree, and the floor loops.
+
+**About** is the error sub-system wearing its `Info` severity: the app
+words it (`app::about()`), the version read from `Cargo.toml` at compile
+time with `env!("CARGO_PKG_VERSION")` so it cannot drift, and the floor's
+`execute` shows it like any other message. And a pure command like About
+needs no floor edit at all — the `WM_COMMAND` arm hands any command that is
+not platform work straight to `handle_command`.
 
 Three Win32 facts make it work, each a [PAIN] in `menu.rs`:
 
@@ -420,7 +435,9 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | Something drawn | a field on `Frame` in `paint.rs`, drawn in `d2d.rs`'s `draw` |
 | Text you must query (caret, selection, scroll) | a query on the retained `IDWriteTextLayout` in `d2d.rs` |
 | A color | `app.rs` palettes and `theme_for`; never a literal in `d2d.rs` |
-| A menu item | one line in `app.rs`'s `MENU`, one arm in `handle_command`; the floor builds the rest |
+| A menu item | one line in `app.rs`'s `MENUS`, one arm in `handle_command`; the floor builds the rest |
+| A whole menu | one more `Menu` in `MENUS`; ids keep counting across it, so nothing else moves |
+| App identity / version | `APP_NAME` and `about()` in `app.rs`, both `env!`-read from `Cargo.toml` at compile time |
 | A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 | A file operation | the bytes in `win/file.rs`; the meaning in `app.rs` (`handle_load` / `handle_save_done`) |
@@ -453,7 +470,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 14 | The light/dark choice lives in the registry (`AppsUseLightTheme`), not in any exported Win32 call; the WinRT alternative needs a COM apartment | `win/theme.rs` | documented (`RegGetValueW` + `RRF_RT_REG_DWORD`) |
 | 15 | `WM_SETTINGCHANGE`'s lParam masquerades as a pointer to UTF-16 naming the setting (`"ImmersiveColorSet"`) | `win/airlock.rs` | **handled** (bounded decode; `None` = not ours) |
 | 16 | Ctrl combinations never arrive as `WM_CHAR`; only an accelerator table makes Ctrl+S mean "save" and not "type s" | `win/menu.rs`, `win/mod.rs` | **fixed** (`TranslateAcceleratorW` before `TranslateMessage`) |
-| 17 | `AppendMenuW`'s first argument is *which list*; the flags say *what kind of item* | `win/menu.rs` | documented; the floor only translates `MENU` |
+| 17 | `AppendMenuW`'s first argument is *which list*; the flags say *what kind of item* | `win/menu.rs` | documented; the floor only translates `MENUS` |
 | 18 | With `MF_POPUP`, the popup's `HMENU` rides in the `usize` slot and the last argument is the label — the signature says otherwise | `win/menu.rs` | **handled** (commented at the call) |
 | 19 | The common dialog's filter is ONE string with embedded nulls and a *double* null terminator; `lStructSize` must be exact or it fails silently | `win/dialog.rs` | **handled** (buffer built by hand; size from `size_of`) |
 | 20 | The file dialog is modal and pumps messages, so `WndProc` re-enters while it is up | `win/dialog.rs`, `win/airlock.rs` | **fixed by rule** (owned snapshot before the dialog; no borrow live across it) |

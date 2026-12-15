@@ -24,7 +24,7 @@
 use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDNO, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING,
+    MessageBoxW, IDNO, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING,
     MB_OK, MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_STYLE,
 };
 
@@ -82,6 +82,7 @@ fn style(severity: Severity, question: Option<Question>) -> MESSAGEBOX_STYLE {
         Severity::Error => MB_ICONERROR,
         Severity::Warning => MB_ICONWARNING,
         Severity::Question => MB_ICONQUESTION,
+        Severity::Info => MB_ICONINFORMATION,
     };
     // No question: one button, acknowledge. A question: the buttons the
     // app asked for. (Only YesNo exists today; the arm is here so adding

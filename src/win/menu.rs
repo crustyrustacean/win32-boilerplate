@@ -1,11 +1,12 @@
 // src/win/menu.rs
 //
-// Sub-system: the menu. The floor's half of the File menu: turn the app's
-// data (`app::MENU`) into a Win32 menu bar and an accelerator table.
+// Sub-system: the menu. The floor's half of the menu bar: turn the app's
+// data (`app::MENUS`, a tree of menus and items) into a Win32 menu bar
+// and an accelerator table.
 //
 // Public API, in system order:
 //
-//   Menu::build()    - (menu bar, accelerator table) from app::MENU
+//   Menu::build()    - (menu bar, accelerator table) from app::MENUS
 //   Menu::attach     - put the bar on a window
 //   Menu::accel      - the HACCEL for TranslateAcceleratorW
 //
@@ -32,8 +33,8 @@
 // says the last argument is "the new item"; the API says otherwise when
 // the flag says so.
 //
-// Ids: app::MENU's index plus one, the same numbering `app::command`
-// inverts. Zero is never an item.
+// Ids: the flattened item index plus one, the same numbering
+// `app::command` inverts. Zero is never an item.
 
 use windows::core::{HSTRING, Result};
 use windows::Win32::Foundation::HWND;
@@ -45,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::{self, Shortcut};
 
-/// A built menu bar and its accelerator table, from [`app::MENU`].
+/// A built menu bar and its accelerator table, from [`app::MENUS`].
 pub(super) struct Menu {
     bar: AutoMenu,
     accel: AutoAccel,
@@ -72,32 +73,38 @@ impl Drop for AutoAccel {
 }
 
 impl Menu {
-    /// Builds the menu bar and the accelerator table from [`app::MENU`].
+    /// Builds the menu bar and the accelerator table from [`app::MENUS`].
     pub(super) fn build() -> Result<Self> {
         // SAFETY: every call is a plain Win32 call; every handle is either
         // stored in an owner below or destroyed on the error path by `?`.
         unsafe {
-            // The File menu: one popup, items numbered from 1.
-            let file = AutoMenu(CreatePopupMenu()?);
-            for (i, item) in app::MENU.iter().enumerate() {
-                let label = match item.shortcut {
-                    // The floor owns the FORMAT of the hint; the app owns the words.
-                    Some(s) => format!("{}\t{}", item.label, shortcut_text(s)),
-                    None => item.label.to_owned(),
-                };
-                AppendMenuW(file.0, MF_STRING, i + 1, &HSTRING::from(label))?;
-            }
-            // The bar holds the popup. [PAIN] #18: the handle rides in the
-            // usize slot; the label is the last argument.
             let bar = AutoMenu(CreateMenu()?);
-            AppendMenuW(bar.0, MF_POPUP, file.0.0 as usize, &HSTRING::from("File"))?;
-            // Ownership transferred: the bar now owns the popup. Forget
-            // the local owner or Drop would destroy the bar's subtree.
-            std::mem::forget(file);
+            // Ids count across every menu, flattened in order - the same
+            // numbering `app::command` inverts and the accelerator table
+            // uses below. One counter, so a second menu cannot restart it.
+            let mut next_id = 1usize;
+            for menu in app::MENUS {
+                let popup = AutoMenu(CreatePopupMenu()?);
+                for item in menu.items {
+                    let label = match item.shortcut {
+                        // The floor owns the FORMAT of the hint; the app
+                        // owns the words.
+                        Some(s) => format!("{}\t{}", item.label, shortcut_text(s)),
+                        None => item.label.to_owned(),
+                    };
+                    AppendMenuW(popup.0, MF_STRING, next_id, &HSTRING::from(label))?;
+                    next_id += 1;
+                }
+                // The bar holds the popup. [PAIN] #18: the handle rides in
+                // the usize slot; the label is the last argument.
+                AppendMenuW(bar.0, MF_POPUP, popup.0.0 as usize, &HSTRING::from(menu.name))?;
+                // Ownership transferred: the bar now owns the popup. Forget
+                // the local owner or Drop would destroy the bar's subtree.
+                std::mem::forget(popup);
+            }
 
             // The accelerator table: one entry per shortcut, same numbering.
-            let entries: Vec<ACCEL> = app::MENU
-                .iter()
+            let entries: Vec<ACCEL> = app::menu_items()
                 .enumerate()
                 .filter_map(|(i, item)| {
                     item.shortcut.map(|s| ACCEL {

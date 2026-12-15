@@ -16,8 +16,8 @@
 //   win::theme     the theme probes. Reads the user's settings as plain
 //                  data (`ThemeChoice`); the app's palettes and
 //                  `theme_for` decide what they mean.
-//   win::menu      the menu. Builds the bar and the accelerator table from
-//                  the app's `MENU` data, so labels, ids and shortcuts
+//   win::menu      the menu bar. Builds it and the accelerator table from
+//                  the app's `MENUS` data, so labels, ids and shortcuts
 //                  cannot drift.
 //   win::dialog    the Open / Save file dialogs, returning a path as data
 //   win::file      the only code that touches the disk (read, write)

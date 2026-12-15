@@ -18,7 +18,7 @@
 // - [`handle_click`]   the user clicked (client pixels)
 // - [`header_text`]    the text the header strip shows
 // - [`handle_settings_changed`]  the user changed a system setting
-// - [`Command`], [`MENU`], [`command`]  the File menu, as data, and its lookup
+// - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
 // - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
 // - [`Incident`], [`describe`], [`AppError`], [`Severity`]  errors: what went
@@ -40,8 +40,8 @@
 //
 // Every app needs a way to get information in. The File menu is that
 // contract, stated once as data below: the floor builds both the HMENU and
-// the accelerator table from MENU, so labels, ids and shortcuts cannot
-// drift. To add an item: one line in MENU, one arm in `command`'s match.
+// the accelerator table from MENUS, so labels, ids and shortcuts cannot
+// drift. To add an item: one line in MENUS, one arm in handle_command.
 // ---------------------------------------------------------------------------
 
 /// A document: what the app is about, as distinct from how it is viewed
@@ -84,6 +84,8 @@ pub enum Command {
     Fetch,
     /// Close the window, which ends the message loop.
     Exit,
+    /// Show the About box: what this is, which version.
+    About,
 }
 
 /// A shortcut key with modifiers.
@@ -115,27 +117,71 @@ pub struct MenuItem {
     pub command: Command,
 }
 
-/// The File menu. The building standard for "information in": a new,
-/// empty document; open an existing one; save this one; leave.
+/// One top-level menu: a name on the bar, and its items.
+pub struct Menu {
+    /// The bar's label ("File", "Help").
+    pub name: &'static str,
+    /// The items, in order.
+    pub items: &'static [MenuItem],
+}
+
+/// The menu bar, as data. The building standard for "information in":
+/// File is a new, empty document; open an existing one; save this one;
+/// leave. Help is the Windows convention: an About box with the version.
 ///
 /// Ids are not written here. The floor numbers the items by position
-/// (`command` inverts that), so adding an item is one line and nothing
-/// else moves.
-pub const MENU: &[MenuItem] = &[
-    MenuItem { label: "New", shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
-    MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
-    MenuItem { label: "Save", shortcut: Some(Shortcut::ctrl('S')), command: Command::Save },
-    MenuItem { label: "Fetch example", shortcut: Some(Shortcut::ctrl('F')), command: Command::Fetch },
-    MenuItem { label: "Exit", shortcut: None, command: Command::Exit },
+/// across all menus, flattened in order (`command` inverts that), so
+/// adding an item - or a whole menu - is data and nothing else moves.
+pub const MENUS: &[Menu] = &[
+    Menu {
+        name: "File",
+        items: &[
+            MenuItem { label: "New", shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
+            MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
+            MenuItem { label: "Save", shortcut: Some(Shortcut::ctrl('S')), command: Command::Save },
+            MenuItem { label: "Fetch example", shortcut: Some(Shortcut::ctrl('F')), command: Command::Fetch },
+            MenuItem { label: "Exit", shortcut: None, command: Command::Exit },
+        ],
+    },
+    Menu {
+        name: "Help",
+        items: &[MenuItem { label: "About...", shortcut: None, command: Command::About }],
+    },
 ];
 
-/// The command for a menu id. Ids are indices into [`MENU`] plus one, so
-/// id 0 never names an item (Win32 uses 0 for "no command").
+/// Every item on the bar, in id order (ids are this index plus one).
+pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
+    MENUS.iter().flat_map(|m| m.items.iter())
+}
+
+/// What the About box says. The version is read from `Cargo.toml` at
+/// compile time (`env!`), so it cannot drift from the real one.
+pub fn about() -> AppError {
+    AppError {
+        title: format!("About {}", APP_NAME),
+        message: format!(
+            "{} {}
+
+A Win32 starter in Rust: Direct2D and DirectWrite on the              windowing floor, and a windowless app layer above it.",
+            APP_NAME,
+            env!("CARGO_PKG_VERSION"),
+        ),
+        severity: Severity::Info,
+        question: None,
+    }
+}
+
+/// The app's name, from `Cargo.toml` at compile time.
+pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
+
+/// The command for a menu id. Ids are indices into the flattened
+/// [`MENUS`] (see [`menu_items`]) plus one, so id 0 never names an item
+/// (Win32 uses 0 for "no command").
 pub fn command(id: u16) -> Option<Command> {
     // `checked_sub`: id 0 is "no command" in Win32, and `0 - 1` on a u16
-    // would wrap to 65535 - which `get` would reject anyway, but a
     // subtraction that cannot underflow is the clearer contract.
-    MENU.get((id as usize).checked_sub(1)?).map(|item| item.command)
+    let index = (id as usize).checked_sub(1)?;
+    menu_items().nth(index).map(|item| item.command)
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +213,8 @@ pub enum Severity {
     Warning,
     /// The app needs an answer before it can continue.
     Question,
+    /// Nothing is wrong; the user asked to know something (About).
+    Info,
 }
 
 /// A message for the user, as data: everything the floor needs to show a
@@ -583,6 +631,9 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         // implementation yet, so the honest answer is "nothing happened".
         Command::Fetch => handle_fetch(s),
         Command::Open | Command::Save | Command::Exit => Effect::Nothing,
+        // The box is platform work; the WORDS are the app's, as an owned
+        // AppError ([PAIN] #21, handled by construction, as ever).
+        Command::About => Effect::Report(about()),
     }
 }
 
@@ -777,12 +828,24 @@ mod tests {
     #[test]
     fn menu_ids_round_trip_and_zero_is_never_a_command() {
         assert_eq!(command(0), None);
-        for (i, item) in MENU.iter().enumerate() {
+        for (i, item) in menu_items().enumerate() {
             let id = (i + 1) as u16;
             assert_eq!(command(id), Some(item.command), "id {id} must map back to {}", item.label);
         }
         // One past the end is not a command either.
-        assert_eq!(command(MENU.len() as u16 + 1), None);
+        assert_eq!(command(MENUS.iter().map(|m| m.items.len()).sum::<usize>() as u16 + 1), None);
+    }
+
+    #[test]
+    fn about_names_the_app_and_the_cargo_version() {
+        let a = about();
+        assert!(a.title.starts_with("About "), "{}", a.title);
+        assert!(a.message.contains(APP_NAME), "{}", a.message);
+        assert!(a.message.contains(env!("CARGO_PKG_VERSION")), "{}", a.message);
+        assert_eq!(a.question, None, "information, not a question");
+        // And it rides the effects engine like every other message.
+        let mut s = AppState::default();
+        assert_eq!(handle_command(&mut s, Command::About), Effect::Report(a));
     }
 
     #[test]
