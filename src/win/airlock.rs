@@ -29,13 +29,14 @@
 // reference into the state held across such a call would be aliased; hence
 // rule 2 above.
 
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
-    CREATESTRUCTW, GWLP_USERDATA, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::bridge;
@@ -178,7 +179,7 @@ unsafe fn dispatch(
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
             let effect = bundle.with(|s| app::handle_resize(s, width, height));
-            execute(hwnd, effect.unwrap_or(Effect::Nothing));
+            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
             // The render target resizes in pixels; the app reasons in DIPs.
             if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
                 // SAFETY: `bundle` is parked (the handler above just ran).
@@ -194,7 +195,7 @@ unsafe fn dispatch(
             let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
             let effect = bundle.with(|s| app::handle_click(s, x, y));
-            execute(hwnd, effect.unwrap_or(Effect::Nothing));
+            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
             Ok(LRESULT(0))
         }
 
@@ -218,7 +219,7 @@ unsafe fn dispatch(
                     if dark == Some(true) {
                         theme::set_dark_mode(hwnd, true);
                     }
-                    execute(hwnd, effect);
+                    act(hwnd, bundle, effect);
                 }
             }
             // Must always reach the default procedure: every window in the
@@ -241,18 +242,22 @@ unsafe fn dispatch(
                 }
                 Some(Command::Open) => {
                     if may_discard(hwnd, bundle, app::Pending::Open) {
-                        execute(hwnd, open_file(hwnd, bundle)?);
+                        act(hwnd, bundle, open_file(hwnd, bundle)?);
                     }
                 }
-                Some(Command::Save) => execute(hwnd, save_file(hwnd, bundle)?),
+                Some(Command::Save) => act(hwnd, bundle, save_file(hwnd, bundle)?),
                 Some(Command::Fetch) => {
                     // The app owns the one-at-a-time rule (handle_fetch).
                     let effect = bundle.with(|s| app::handle_command(s, Command::Fetch));
-                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                    act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
                 }
-                Some(Command::New) if may_discard(hwnd, bundle, app::Pending::New) => {
-                    let effect = bundle.with(|s| app::handle_command(s, Command::New));
-                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                Some(Command::New) => {
+                    // NOT a match guard: a false guard falls through to the
+                    // next arm, which would run New anyway. [PAIN] #28.
+                    if may_discard(hwnd, bundle, app::Pending::New) {
+                        let effect = bundle.with(|s| app::handle_command(s, Command::New));
+                        act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+                    }
                 }
                 // A pure app command (About, and whatever comes next):
                 // ask the app, act on the effect. Only the commands whose
@@ -260,7 +265,7 @@ unsafe fn dispatch(
                 // above, so a new pure command needs no floor edit at all.
                 Some(command) => {
                     let effect = bundle.with(|s| app::handle_command(s, command));
-                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                    act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
                 }
                 None => {
                     // Not ours: an id from some other source.
@@ -287,7 +292,7 @@ unsafe fn dispatch(
                     ),
                 });
                 if let Some(effect) = effect {
-                    execute(hwnd, effect);
+                    act(hwnd, bundle, effect);
                 }
             }
             Ok(LRESULT(0))
@@ -455,9 +460,28 @@ fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
     (size.width > 0 && size.height > 0).then_some(size)
 }
 
+/// Acts on an effect, then brings the window's title back in line with
+/// the state. Every dispatch arm goes through here, so the title (the
+/// document, dirty, busy - what the taskbar and Alt+Tab show) can never
+/// go stale after a handler, whatever changed it.
+fn act(hwnd: HWND, bundle: BundlePtr, effect: Effect) {
+    execute(hwnd, effect);
+    refresh_title(hwnd, bundle);
+}
+
+/// The window title is a pure function of the state (`app::title_text`);
+/// this copies it out and sets it. Owned data; no borrow across the call.
+fn refresh_title(hwnd: HWND, bundle: BundlePtr) {
+    let title = bundle.read(app::title_text);
+    if let Some(title) = title {
+        // SAFETY: plain Win32 call; the HSTRING lives for the call.
+        let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
+    }
+}
+
 /// The only place an [`Effect`] becomes a Win32 call: the effects engine.
-/// Every arm above funnels through here, so adding an effect variant means
-/// exactly one new arm below and a rule (with a test) in `app.rs`.
+/// Every arm above funnels through `act`, so adding an effect variant
+/// means exactly one new arm below and a rule (with a test) in `app.rs`.
 fn execute(hwnd: HWND, effect: Effect) {
     match effect {
         // Through the queue, never UpdateWindow: that paints now, on this

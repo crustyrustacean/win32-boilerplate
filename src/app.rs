@@ -16,7 +16,7 @@
 // - [`wants_dark_chrome`]  pure: does this palette call for dark chrome?
 // - [`handle_resize`]  the window was resized (pixels)
 // - [`handle_click`]   the user clicked (client pixels)
-// - [`header_text`]    the text the header strip shows
+// - [`title_text`], [`header_text`]    the window title and the header strip
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
@@ -587,10 +587,19 @@ pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
 /// unsaved changes, and the click count. A pure function of the state: the
 /// floor snapshots it into the frame, so no borrow of `AppState` ever
 /// crosses a draw call.
-pub fn header_text(s: &AppState) -> String {
+/// The window title: the document, whether it is dirty, and whether work
+/// is in flight - the convention every Windows app follows, and what the
+/// taskbar and Alt+Tab show. Pure, so it is testable; the floor sets it
+/// on the window after every handler.
+pub fn title_text(s: &AppState) -> String {
     let dirty = if s.doc.dirty { "*" } else { "" };
     let status = if s.fetching { " (fetching...)" } else { "" };
-    format!("{}{dirty}{status} \u{2014} clicks: {}", s.doc.display_name(), s.clicks)
+    format!("{}{dirty}{status}", s.doc.display_name())
+}
+
+/// The header strip: the app's name and the click count.
+pub fn header_text(s: &AppState) -> String {
+    format!("{} \u{2014} clicks: {}", APP_NAME, s.clicks)
 }
 
 /// The user changed a system setting. `choice` is the floor's fresh probe
@@ -746,11 +755,24 @@ mod tests {
     }
 
     #[test]
+    fn the_title_is_the_document_dirty_and_busy_state() {
+        let mut s = AppState::default();
+        assert_eq!(title_text(&s), "Untitled");
+        s.doc.dirty = true;
+        assert_eq!(title_text(&s), "Untitled*");
+        s.fetching = true;
+        assert_eq!(title_text(&s), "Untitled* (fetching...)");
+        s.doc = Doc { text: String::new(), path: Some("C:/notes.txt".into()), dirty: false };
+        s.fetching = false;
+        assert_eq!(title_text(&s), "notes.txt");
+    }
+
+    #[test]
     fn the_header_shows_the_click_count() {
         let mut s = AppState::default();
-        assert_eq!(header_text(&s), "Untitled \u{2014} clicks: 0");
+        assert_eq!(header_text(&s), "win32-boilerplate \u{2014} clicks: 0");
         handle_click(&mut s, 0, 0);
-        assert_eq!(header_text(&s), "Untitled \u{2014} clicks: 1");
+        assert_eq!(header_text(&s), "win32-boilerplate \u{2014} clicks: 1");
     }
 
     #[test]
@@ -765,16 +787,16 @@ mod tests {
     }
 
     #[test]
-    fn saving_clears_the_dirty_mark_and_the_header_shows_both() {
+    fn saving_clears_the_dirty_mark_and_the_title_shows_both() {
         let mut s = AppState::default();
         assert_eq!(s.doc.display_name(), "Untitled");
         assert!(!s.doc.is_named());
         // Unnamed and clean: bare name.
-        assert!(header_text(&s).starts_with("Untitled \u{2014}"));
+        assert_eq!(title_text(&s), "Untitled");
 
         // Dirty, still unnamed: the star comes first.
         s.doc.dirty = true;
-        assert!(header_text(&s).starts_with("Untitled* \u{2014}"));
+        assert_eq!(title_text(&s), "Untitled*");
 
         // Saved: the star goes.
         assert_eq!(handle_save_done(&mut s), Effect::Repaint);
@@ -904,7 +926,7 @@ mod tests {
         assert!(!s.fetching);
         assert_eq!(handle_fetch_started(&mut s), Effect::Repaint);
         assert!(s.fetching);
-        assert!(header_text(&s).contains("(fetching...)"));
+        assert!(title_text(&s).contains("(fetching...)"));
 
         assert_eq!(handle_fetch_done(&mut s, "hello".into()), Effect::Repaint);
         assert!(!s.fetching);

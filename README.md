@@ -374,6 +374,31 @@ flaky test. The network path is a hand-run smoke test instead:
 cargo test --test smoke -- --ignored --nocapture
 ```
 
+### Two kinds of test
+
+`cargo test` is the windowless layer: every rule in `app.rs`, the URL
+splitter, the DWrite layout geometry - fast, deterministic, no desktop.
+It is why the sub-systems land without the app breaking, and it has a
+blind spot: two bugs escaped it in one week (a document that was never
+drawn; a Cancel that discarded, because a match guard's `false` fell
+through to the next arm - [PAIN] #28). Both were only visible on the
+real window.
+
+So there is a second layer, `tools/smoke.ps1`, which drives the actual
+window: launches it, posts menu commands, finds and answers dialogs, and
+asserts what the user would see - the window *title* (the app publishes
+document / dirty / busy there, `app::title_text`), dialog boxes by
+title, and the file Save writes. It never asserts on pixels; a
+screenshot on failure is for a human.
+
+```
+cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
+```
+
+Run it before a commit. It needs a visible desktop session, so it is not
+part of `cargo test` - which is exactly why it is a separate command and
+not an afterthought.
+
 ---
 
 ## Layout
@@ -481,6 +506,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 25 | The status code comes back from `WinHttpQueryHeaders` as a WIDE STRING in bytes - and the crate ships only the string flag, not `_NUMBER`. A `u32` buffer is `ERROR_INSUFFICIENT_BUFFER` | `win/http.rs` | **fixed** (size query, fill, parse - found by the hand-run smoke test) |
 | 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
 | 27 | A message box is modal, but it is not *blocking* for the window: it pumps messages, so the menu works while the "save changes?" box is up. A second New/Open/close arriving then would show a second box, and two answers land on one document | `app.rs`, `win/airlock.rs` | **fixed by rule** (`discard_verdict` refuses any request while one is pending - the FIRST question wins; `pending` is app state, so the rule is a windowless test) |
+| 28 | A Rust match GUARD that returns false falls through to the next arm. `Some(Command::New) if may_discard(..)` meant "if the user cancels, treat it as not-New" - and the next arm ran New anyway, discarding the document on every Cancel | `win/airlock.rs` | **fixed** (an explicit `if` inside the arm). Shipped in 0.8.1, caught by the smoke harness the next day - the hand-run screenshot was taken before the repaint |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
