@@ -189,6 +189,10 @@ pub struct AppError {
 pub enum Question {
     /// Two buttons: do it, or back out.
     YesNo,
+    /// Three buttons, in the order the OS shows them: Yes, No, Cancel.
+    /// The app's wording decides what Yes and No MEAN; see
+    /// [`Incident::UnsavedChanges`], where Yes = save, No = don't.
+    YesNoCancel,
 }
 
 impl AppError {
@@ -246,13 +250,12 @@ pub fn describe(incident: &Incident) -> AppError {
     if let Incident::UnsavedChanges { name } = incident {
         return AppError {
             title: "Unsaved changes".to_owned(),
-            message: format!("Save changes to {name} before closing?"),
+            message: format!("Save changes to {name}?"),
             severity: Severity::Question,
-            // Worded so that Yes = "discard" is unambiguous in the
-            // wording; the app's Proceed is the user's Yes. (A real
-            // Yes/No/Cancel triad is the next step; two buttons close
-            // the hole.)
-            question: Some(Question::YesNo),
+            // The Notepad triad. Yes = save first, No = discard, Cancel =
+            // back out; the message is a question so Yes is unambiguously
+            // "save", not "go ahead".
+            question: Some(Question::YesNoCancel),
         };
     }
     let (title, verb, path, kind) = match incident {
@@ -631,13 +634,15 @@ pub fn handle_consent(s: &mut AppState, consent: Consent) -> ConsentOutcome {
         return ConsentOutcome::Stale;
     };
     match consent {
-        Consent::Proceed => ConsentOutcome::Proceed,
+        Consent::SaveAndProceed | Consent::DiscardAndProceed => ConsentOutcome::Proceed,
         Consent::Cancel => ConsentOutcome::Cancelled,
     }
 }
 
 /// What [`handle_consent`] made of an answer: the caller goes ahead only
-/// on `Proceed`. `Stale` means no question was pending.
+/// on `Proceed` - and if the answer was [`Consent::SaveAndProceed`], the
+/// floor saves BEFORE going ahead (see `may_discard` in win/airlock.rs).
+/// `Stale` means no question was pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsentOutcome {
     Proceed,
@@ -648,9 +653,13 @@ pub enum ConsentOutcome {
 /// The user's answer to a pending question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Consent {
-    /// Go ahead with what was interrupted.
-    Proceed,
-    /// Do nothing; the document stays as it is.
+    /// Yes: for an unsaved document, save it first, then go ahead.
+    /// The floor performs the save (it is platform work) and comes back
+    /// through [`handle_save_done`]; [`handle_consent`] only authorises.
+    SaveAndProceed,
+    /// No: discard the document and go ahead.
+    DiscardAndProceed,
+    /// Cancel: do nothing; the document stays as it is.
     Cancel,
 }
 
@@ -886,7 +895,7 @@ mod tests {
         assert_eq!(q.title, "Unsaved changes");
         assert!(q.message.contains("Untitled"), "{}", q.message);
         assert_eq!(q.severity, Severity::Question);
-        assert_eq!(q.question, Some(Question::YesNo));
+        assert_eq!(q.question, Some(Question::YesNoCancel));
         assert_eq!(s.pending, Some(Pending::New), "the intent is on record");
     }
 
@@ -904,7 +913,7 @@ mod tests {
     fn proceed_authorises_the_caller() {
         let mut s = dirty();
         discard_verdict(&mut s, Pending::Close);
-        assert_eq!(handle_consent(&mut s, Consent::Proceed), ConsentOutcome::Proceed);
+        assert_eq!(handle_consent(&mut s, Consent::DiscardAndProceed), ConsentOutcome::Proceed);
         assert!(s.pending.is_none());
         // The document is still dirty: the CALLER discards it (New) or
         // destroys the window (Close); the app only said yes.
@@ -914,7 +923,7 @@ mod tests {
     #[test]
     fn a_stale_answer_is_ignored() {
         let mut s = dirty();
-        assert_eq!(handle_consent(&mut s, Consent::Proceed), ConsentOutcome::Stale, "no question was pending");
+        assert_eq!(handle_consent(&mut s, Consent::DiscardAndProceed), ConsentOutcome::Stale, "no question was pending");
         assert!(s.doc.dirty, "and nothing was authorised");
     }
 
@@ -931,6 +940,16 @@ mod tests {
         assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Cancelled);
         assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Stale);
         assert!(matches!(discard_verdict(&mut s, Pending::New), Verdict::Ask(_)));
+    }
+
+    #[test]
+    fn yes_means_save_then_proceed() {
+        let mut s = dirty();
+        discard_verdict(&mut s, Pending::Close);
+        assert_eq!(handle_consent(&mut s, Consent::SaveAndProceed), ConsentOutcome::Proceed);
+        // The app does NOT mark it clean - the floor has not saved yet.
+        // Only handle_save_done does that, after the write.
+        assert!(s.doc.dirty, "still dirty until the floor reports the save");
     }
 
     #[test]

@@ -9,7 +9,9 @@
 //   ask(hwnd, &AppError)             -> Answer         a question needs an
 //                                                     answer; Answer is
 //                                                     plain data the app
-//                                                     interprets
+//                                                     interprets (Yes / No /
+//                                                     Cancel; X and Escape
+//                                                     are Cancel)
 //
 // The landmine ([PAIN] #21): MessageBoxW RUNS A MESSAGE LOOP. While the
 // box is up, WndProc keeps receiving messages - the menu works, clicks
@@ -22,8 +24,8 @@
 use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE,
+    MessageBoxW, IDNO, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING,
+    MB_OK, MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_STYLE,
 };
 
 use crate::app::{AppError, Question, Severity};
@@ -34,6 +36,9 @@ use crate::app::{AppError, Question, Severity};
 pub(super) enum Answer {
     Yes,
     No,
+    /// The third button of a Yes/No/Cancel question; also what the X and
+    /// Escape mean for any question box.
+    Cancel,
 }
 
 /// Shows the message; one button, so the answer is not interesting.
@@ -66,7 +71,9 @@ pub(super) fn ask(hwnd: HWND, error: &AppError) -> Answer {
     };
     match answer {
         IDYES => Answer::Yes,
-        _ => Answer::No,
+        IDNO => Answer::No,
+        // Includes the X and Escape, which Windows reports as Cancel.
+        _ => Answer::Cancel,
     }
 }
 
@@ -82,6 +89,7 @@ fn style(severity: Severity, question: Option<Question>) -> MESSAGEBOX_STYLE {
     let buttons = match question {
         None => MB_OK,
         Some(Question::YesNo) => MB_YESNO,
+        Some(Question::YesNoCancel) => MB_YESNOCANCEL,
     };
     MB_SETFOREGROUND | icon | buttons
 }

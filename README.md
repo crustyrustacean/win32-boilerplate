@@ -255,9 +255,10 @@ exactly how the unsaved-changes prompt landed.
 
 The unsaved-changes prompt is the error sub-system with one more
 severity. A question is still a message the app words, so it is still an
-owned `AppError` - `Severity::Question`, with a `Question::YesNo` shape
-so the *buttons* are app data like the wording. The floor's `ask`
-returns which button; the app decides what it means.
+owned `AppError` - `Severity::Question`, with a `Question` shape
+(`YesNo`, `YesNoCancel`) so the *buttons* are app data like the wording.
+The floor's `ask` returns which button (X and Escape are Cancel); the
+app decides what it means.
 
 The choreography, for New / Open / close alike, is one function in the
 airlock (`may_discard`) asking one pure function in the app:
@@ -266,8 +267,16 @@ airlock (`may_discard`) asking one pure function in the app:
 discard_verdict(&mut state, Pending::New) -> Proceed | Refused | Ask(question)
    Proceed: nothing stands in the way; the caller just does it
    Refused: a question is ALREADY pending - ignore this request
-   Ask:     show the box, then handle_consent(state, Proceed|Cancel)
+   Ask:     show the box ("Save changes to X?" / Yes No Cancel), then
+            handle_consent(state, SaveAndProceed | DiscardAndProceed | Cancel)
 ```
+
+Yes means *save first*: the floor runs the same path as File > Save (an
+unnamed document gets a Save As dialog), and only goes ahead once the
+write succeeded. Backing out of that Save As backs out of the whole
+request - the way Windows' own apps behave. The app does not mark the
+document clean on a Yes; only `handle_save_done` does, after the disk
+says so.
 
 `Pending` lives on the state, not in the floor: the answer is matched
 against the app's own memory, and - because the verdict records the

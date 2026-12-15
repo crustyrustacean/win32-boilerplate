@@ -367,13 +367,24 @@ fn may_discard(hwnd: HWND, bundle: BundlePtr, intent: app::Pending) -> bool {
         app::Verdict::Refused => false,
         app::Verdict::Ask(question) => {
             let consent = match message::ask(hwnd, &question) {
-                message::Answer::Yes => app::Consent::Proceed,
-                message::Answer::No => app::Consent::Cancel,
+                message::Answer::Yes => app::Consent::SaveAndProceed,
+                message::Answer::No => app::Consent::DiscardAndProceed,
+                message::Answer::Cancel => app::Consent::Cancel,
             };
-            matches!(
-                bundle.with(|s| app::handle_consent(s, consent)),
-                Some(app::ConsentOutcome::Proceed)
-            )
+            let outcome = bundle.with(|s| app::handle_consent(s, consent));
+            match outcome {
+                Some(app::ConsentOutcome::Proceed) if matches!(consent, app::Consent::SaveAndProceed) => {
+                    // Yes = save first. save_file is the same path as
+                    // File > Save: for an unnamed document it asks for a
+                    // name (Save As), and if the user backs out of THAT,
+                    // nothing was saved - so the whole request is off, the
+                    // way Windows' own apps behave. The document is still
+                    // dirty and still here.
+                    matches!(save_file(hwnd, bundle), Ok(Effect::Repaint))
+                }
+                Some(app::ConsentOutcome::Proceed) => true,
+                _ => false,
+            }
         }
     }
 }
