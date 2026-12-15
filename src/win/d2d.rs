@@ -221,6 +221,15 @@ impl D2dRenderer {
         Ok(())
     }
 
+    /// The window's DPI changed (WM_DPICHANGED). The target was created
+    /// at the old DPI and D2D does not re-read it for an HWND target, so
+    /// it is dropped here and rebuilt at the new one on the next paint -
+    /// the same recovery as device loss, for the same reason: everything
+    /// device-dependent is derived from a fact that just changed.
+    pub(super) fn dpi_changed(&mut self) {
+        self.target = None;
+    }
+
     /// Sizes the render target in pixels. Called from WM_SIZE.
     pub(super) fn resize(&mut self, pixels: D2D_SIZE_U) -> Result<()> {
         if let Some(t) = &self.target {

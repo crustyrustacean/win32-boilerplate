@@ -30,13 +30,14 @@
 // rule 2 above.
 
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
-    SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    SetWindowPos, SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, SWP_NOACTIVATE, SWP_NOZORDER,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY,
+    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::bridge;
@@ -185,6 +186,44 @@ unsafe fn dispatch(
                 // SAFETY: `bundle` is parked (the handler above just ran).
                 let b = unsafe { &mut *bundle.0 };
                 b.renderer.resize(px)?;
+            }
+            Ok(LRESULT(0))
+        }
+
+        // The window moved to a monitor with a different scale, or the
+        // user changed the scale. [PAIN] #30: wParam's HIWORD is the new
+        // DPI, and lParam is a POINTER to a RECT - Windows' suggestion
+        // for the window at the new scale (the third pointer to ride an
+        // LPARAM in this file, after CREATESTRUCTW and the worker's
+        // result). Resizing to the suggestion is the expected behaviour;
+        // ignoring it leaves the window the wrong size for its content.
+        WM_DPICHANGED => {
+            let dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            let effect = bundle.with(|s| app::handle_dpi_changed(s, dpi));
+            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+            // The target is rebuilt on the next paint, at the new DPI.
+            // SAFETY: `bundle` is parked (the handler above just ran).
+            unsafe { &mut *bundle.0 }.renderer.dpi_changed();
+            // The suggested RECT. A null lParam is not a RECT: a message
+            // posted from outside the process (a test harness, say) cannot
+            // pass a pointer that is valid here, so this is ignored rather
+            // than dereferenced - the DPI is recorded either way.
+            if lparam.0 != 0 {
+                // SAFETY: for a genuine WM_DPICHANGED lParam points at a
+                // RECT owned by the sender, valid for this call.
+                let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                // SAFETY: plain Win32 call; the RECT is a plain struct.
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
             }
             Ok(LRESULT(0))
         }

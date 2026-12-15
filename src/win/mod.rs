@@ -34,6 +34,10 @@ mod theme;
 use windows::core::{HSTRING, Result, w};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW, ShowWindow,
     GetWindowLongPtrW, TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
@@ -67,6 +71,14 @@ pub fn smoke_get(url: &str) -> Result<String> {
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
 pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> {
+    // Per-monitor DPI awareness, BEFORE any window exists. [PAIN] #29:
+    // without this the process is DPI-unaware - Windows bitmap-stretches
+    // the window on a scaled monitor (blurry), and GetDpi reports 96
+    // because that is all an unaware process is allowed to see. A
+    // manifest can declare the same thing; the call keeps it in source.
+    // SAFETY: plain Win32 call; fails harmlessly if already set.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
     // The renderer is device-independent until first paint: factories and
     // text format here, render target only once there is a window to bind
     // one to.
@@ -132,6 +144,21 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
             Some(hinstance.into()),
             Some(Box::into_raw(bundle).cast()),
         )?;
+        // The window's DPI is known now that it exists on a monitor: record
+        // it (the status bar shows it), and scale the requested size - the
+        // caller asked for `width` x `height` DIPs, CreateWindowExW takes
+        // pixels. [PAIN] #29, the other half: an aware window that is not
+        // scaled is a small window on a scaled monitor.
+        // SAFETY: `hwnd` is valid; a plain query.
+        let dpi = GetDpiForWindow(hwnd);
+        (&mut *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowBundle))
+            .state
+            .dpi = dpi;
+        let scale = dpi as f32 / 96.0;
+        let (w, h) = ((width as f32 * scale) as i32, (height as f32 * scale) as i32);
+        // SAFETY: plain Win32 call.
+        let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
         // The title bar follows the palette before the window is shown, so
         // the chrome never flashes light.
         theme::set_dark_mode(hwnd, dark_chrome);

@@ -508,6 +508,11 @@ pub struct AppState {
     pub doc: Doc,
     /// A fetch is in flight. The window is a pure function of this too.
     pub fetching: bool,
+    /// The window's current DPI (dots per inch; 96 = 100%). Changes when
+    /// the window moves to a monitor with a different scale
+    /// (`WM_DPICHANGED`); the floor resizes, the app remembers and may
+    /// show it.
+    pub dpi: u32,
     /// A question is being asked: what we were trying to do when the
     /// dirty document stopped us. The app remembers it (not the floor),
     /// so the answer is matched against the app's own memory and a
@@ -538,6 +543,7 @@ impl Default for AppState {
             doc: Doc::default(),
             fetching: false,
             pending: None,
+            dpi: 96,
         }
     }
 }
@@ -622,6 +628,9 @@ pub fn status_text(s: &AppState) -> Vec<String> {
         }
     });
     panes.push(format!("{lines} line{}, {chars} characters", if lines == 1 { "" } else { "s" }));
+    if s.dpi != 96 {
+        panes.push(format!("{}%", s.dpi * 100 / 96));
+    }
     panes.push(if s.theme == HIGH_CONTRAST {
         "high contrast".to_owned()
     } else if wants_dark_chrome(s.theme) {
@@ -753,6 +762,15 @@ pub enum Consent {
     Cancel,
 }
 
+/// The window's DPI changed (it moved to a monitor with a different
+/// scale, or the user changed the scale). The floor has already resized
+/// the window to Windows' suggestion; the app records the fact and
+/// repaints - every layout depends on it.
+pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effect {
+    s.dpi = dpi;
+    Effect::Repaint
+}
+
 /// The floor read a file: replace the document with its `text`, remember
 /// `path`, and the document is clean.
 ///
@@ -813,6 +831,10 @@ c".to_owned();
         assert_eq!(status_text(&s)[1], "dark");
         s.theme = HIGH_CONTRAST;
         assert_eq!(status_text(&s)[1], "high contrast");
+        // A scaled monitor shows its scale; 100% shows nothing.
+        assert_eq!(handle_dpi_changed(&mut s, 144), Effect::Repaint);
+        let panes = status_text(&s);
+        assert_eq!(panes, ["3 lines, 5 characters", "150%", "high contrast"]);
     }
 
     #[test]

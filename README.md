@@ -327,6 +327,28 @@ is in flight - because that is what the taskbar and Alt+Tab show; the
 status bar is what is happening *now*. Both are pure, both are tested,
 and the floor only draws them.
 
+### DPI
+
+The window is per-monitor DPI aware, which is two facts and a message:
+
+1. **Declared before any window exists**: `SetProcessDpiAwarenessContext
+   (PER_MONITOR_AWARE_V2)` at the top of `run()` ([PAIN] #29). Without it
+   the process is unaware and Windows stretches a 96-DPI bitmap - which
+   looks fine until you look closely, and `GetDpi` reports 96 because that
+   is all an unaware process may see.
+2. **The requested size is in DIPs, and is scaled to pixels at creation**
+   (`GetDpiForWindow`), or the aware window is just a small one on a
+   scaled monitor.
+3. **`WM_DPICHANGED`** when the window moves to a monitor with a different
+   scale ([PAIN] #30): the app records the DPI (`handle_dpi_changed`; the
+   status bar shows it as a percentage), the renderer drops its target so
+   it is rebuilt at the new DPI, and the floor resizes the window to
+   Windows' suggestion - which arrives as a pointer in `lParam`.
+
+Everything in between is already in DIPs: the layout, the brushes, the
+hit-testing. That is the payoff of D2D's coordinate system - the DPI
+work is at the edges, and the middle never learns about pixels.
+
 The lesson is in the where-code-goes table above: **the window shows only
 what is in `Frame`.** Every new piece of state needs the last step - a
 `Frame` field and a draw call - or it does not exist as far as the user
@@ -523,6 +545,8 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 25 | The status code comes back from `WinHttpQueryHeaders` as a WIDE STRING in bytes - and the crate ships only the string flag, not `_NUMBER`. A `u32` buffer is `ERROR_INSUFFICIENT_BUFFER` | `win/http.rs` | **fixed** (size query, fill, parse - found by the hand-run smoke test) |
 | 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
 | 27 | A message box is modal, but it is not *blocking* for the window: it pumps messages, so the menu works while the "save changes?" box is up. A second New/Open/close arriving then would show a second box, and two answers land on one document | `app.rs`, `win/airlock.rs` | **fixed by rule** (`discard_verdict` refuses any request while one is pending - the FIRST question wins; `pending` is app state, so the rule is a windowless test) |
+| 29 | Nothing declares DPI awareness, so the process is DPI-unaware: Windows bitmap-stretches the window on a scaled monitor (blurry), and `GetDpi` reports 96 because that is all an unaware process may see. Every screenshot looked fine on a 125% session and was a stretched 96-DPI bitmap | `win/mod.rs` | **fixed** (`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before any window; the other half is scaling the requested DIP size to pixels at creation, or the aware window is just a small one) |
+| 30 | `WM_DPICHANGED`: `wParam`'s HIWORD is the new DPI and `lParam` is a POINTER to a RECT - Windows' suggested size at the new scale. Ignoring it leaves the window the wrong size for its content; a null pointer (a message posted from outside the process) must not be dereferenced | `win/airlock.rs` | **fixed** (resizes to the suggestion; the renderer drops its target so it is rebuilt at the new DPI - the device-loss recovery, for the same reason) |
 | 28 | A Rust match GUARD that returns false falls through to the next arm. `Some(Command::New) if may_discard(..)` meant "if the user cancels, treat it as not-New" - and the next arm ran New anyway, discarding the document on every Cancel | `win/airlock.rs` | **fixed** (an explicit `if` inside the arm). Shipped in 0.8.1, caught by the smoke harness the next day - the hand-run screenshot was taken before the repaint |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
