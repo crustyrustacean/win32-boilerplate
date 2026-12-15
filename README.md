@@ -228,7 +228,28 @@ Two Win32 facts, each a [PAIN]:
   concrete case of the reentrancy rule. `WndProc` re-enters while it is
   up, so nothing may borrow the state across `choose`.
 
-Deferred, deliberately: BOM and CRLF handling, and the COM
+### The text policy
+
+In memory, a document is **UTF-8, LF, no BOM**. The floor translates at
+the edges (`win/file.rs`: `decode` / `encode`, both pure and tested):
+
+- **read** strips a UTF-8 BOM and turns CRLF (and a lone CR) into LF -
+  and *remembers* how the file was laid out.
+- **write** restores what was remembered: CRLF for a file that had CRLF,
+  LF stays LF, a BOM if there was one. A new file gets the Windows
+  convention: CRLF, no BOM. So opening a Notepad file and saving it does
+  not silently change a byte - verified, 13 in and 13 out.
+
+The layout memory (`Layout`: line endings + BOM) lives in the floor, in
+`WindowBundle::file_layout`, not in `AppState`: it is a fact about bytes,
+not about meaning, and the app has no use for it.
+
+Not UTF-8 is an **error**, not a page of nulls: a UTF-16 file (Notepad's
+old default) decodes as `"h i "`, which is *valid* UTF-8 - a NUL is a
+legal code point - so `decode` rejects NULs explicitly. A real encoding
+probe (UTF-16 BOMs, the system code page) is the Notepad-grade follow-up.
+
+Deferred, deliberately: the encoding probe, and the COM
 `IFileOpenDialog` with its nicer boxes. The unsaved-changes prompt is
 done - see the error sub-system below.
 

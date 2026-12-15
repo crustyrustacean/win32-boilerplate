@@ -143,7 +143,7 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
         // The pump needs only the table handle; it is a copy, and the
         // bundle keeps the owner alive for as long as the window.
         accel = menu.accel();
-        let bundle = Box::new(WindowBundle { state, renderer, menu });
+        let bundle = Box::new(WindowBundle { state, renderer, menu, file_layout: Default::default() });
         hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class_name,

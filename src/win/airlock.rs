@@ -61,6 +61,11 @@ pub(super) struct WindowBundle {
     pub renderer: D2dRenderer,
     /// The menu bar and its accelerators; the pump reads `accel()`.
     pub menu: Menu,
+    /// How the file at `state.doc.path` was laid out on disk when it was
+    /// read (line endings, BOM), so saving puts it back that way. The
+    /// app has no use for this - it is a fact about bytes, not meaning -
+    /// so it lives here, beside the renderer, and not in `AppState`.
+    pub file_layout: file::Layout,
 }
 
 /// The bundle pointer parked in the window, recovered per message.
@@ -507,12 +512,16 @@ pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
 /// owned data. Same error wording as every other open.
 fn open_path(bundle: BundlePtr, path: std::path::PathBuf) -> windows::core::Result<Effect> {
     // The floor classifies; the app words it.
-    let text = match file::read(&path) {
-        Ok(text) => text,
+    let file = match file::read(&path) {
+        Ok(file) => file,
         Err(kind) => {
             return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed { path, kind })));
         }
     };
+    // The text goes to the app; how it was laid out stays with the floor.
+    let file::Text { text, layout } = file;
+    // SAFETY: `bundle` is parked; the borrow below ends before this.
+    unsafe { &mut *bundle.0 }.file_layout = layout;
     let effect = bundle.with(|s| app::handle_load(s, text, path));
     Ok(effect.unwrap_or(Effect::Nothing))
 }
@@ -534,8 +543,11 @@ fn save_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
             path
         }
     };
-    // The floor classifies; the app words it.
-    if let Err(kind) = file::write(&path, &text) {
+    // The floor classifies; the app words it. The layout is the one
+    // remembered from the read, if this is the file that was read.
+    let layout = unsafe { &*bundle.0 }.file_layout;
+    let doc = file::Text { text, layout };
+    if let Err(kind) = file::write(&path, &doc) {
         return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed { path, kind })));
     }
     // Remember the path too, so the next Save does not ask again.
