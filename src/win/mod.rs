@@ -64,8 +64,9 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
     // wrong theme.
     let mut state = state;
     state.theme = app::theme_for(theme::read());
-    // The chrome decision, captured before the state moves into the bundle.
-    let dark_chrome = state.theme == app::DARK;
+    // The chrome decision, captured before the state moves into the
+    // bundle. The palette is the decision; the app owns the policy.
+    let dark_chrome = app::wants_dark_chrome(state.theme);
 
     // SAFETY: plain Win32 calls with checked arguments.
     unsafe {

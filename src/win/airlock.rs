@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::d2d::D2dRenderer;
 use super::paint;
 use super::theme;
-use crate::app::{self, AppState, Effect, ThemeChoice};
+use crate::app::{self, AppState, Effect};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -201,11 +201,14 @@ unsafe fn dispatch(
                 let choice = theme::read();
                 let effect = bundle.with(|s| app::handle_settings_changed(s, choice));
                 if let Some(effect) = effect {
-                    // The chrome follows the palette (title bar), outside
-                    // the effects engine on purpose: it is a direct answer
-                    // to this message, not a general Effect.
-                    if let Some(dark) = effect_is_dark(&effect, choice) {
-                        theme::set_dark_mode(hwnd, dark);
+                    // The chrome follows the PALETTE, and the palette is
+                    // the app's: the policy lives in
+                    // app::wants_dark_chrome, the mechanism here. Read the
+                    // resolved palette back out of the state, never the
+                    // raw probe - the floor reports, the app decides.
+                    let dark = bundle.read(|s| app::wants_dark_chrome(s.theme));
+                    if dark == Some(true) {
+                        theme::set_dark_mode(hwnd, true);
                     }
                     execute(hwnd, effect);
                 }
@@ -261,16 +264,6 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
         (0..256).map(|i| *ptr.add(i)).take_while(|&u| u != 0).collect::<Vec<u16>>()
     };
     String::from_utf16(&wide).ok()
-}
-
-/// The dark-mode value for the chrome, when the effect calls for one.
-/// Paint-only effects with a dark palette set the dark title bar; Nothing
-/// leaves it alone (an echo must not flip chrome back).
-fn effect_is_dark(effect: &Effect, choice: ThemeChoice) -> Option<bool> {
-    match effect {
-        Effect::Repaint => Some(choice.dark && !choice.high_contrast),
-        Effect::Nothing => None,
-    }
 }
 
 /// A size with no zero dimension (a minimized window has nothing to resize).

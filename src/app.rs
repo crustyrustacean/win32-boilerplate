@@ -13,6 +13,7 @@
 // - [`Theme`]        a named palette; LIGHT / DARK / HIGH_CONTRAST below
 // - [`ThemeChoice`]  what the floor reports about the user's settings
 // - [`theme_for`]    pure: pick the palette for a ThemeChoice
+// - [`wants_dark_chrome`]  pure: does this palette call for dark chrome?
 // - [`handle_resize`]  the window was resized (pixels)
 // - [`handle_click`]   the user clicked (client pixels)
 // - [`header_text`]    the text the header strip shows
@@ -107,6 +108,26 @@ pub fn theme_for(choice: ThemeChoice) -> Theme {
     } else {
         LIGHT
     }
+}
+
+/// Rec.709 luma of a color, 0.0-1.0. The entire color-science budget this
+/// app needs: enough to tell a dark palette from a light one.
+fn luma(c: Rgba) -> f32 {
+    (0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32) / 255.0
+}
+
+/// Whether this palette calls for dark window chrome (title bar).
+///
+/// A property of the PALETTE, decided here - "dark paper is a dark app" -
+/// not of a message or a probe. The floor (`win/theme.rs`) owns the
+/// mechanism (`DwmSetWindowAttribute`); the system's High Contrast
+/// handling overrides the hint regardless, so no special case is made.
+///
+/// Derived from the paper's luma rather than `theme == DARK` so a future
+/// custom palette gets the right chrome for free: no new decision, no
+/// second policy to drift away from `theme_for`.
+pub fn wants_dark_chrome(theme: Theme) -> bool {
+    luma(theme.paper) < 0.5
 }
 
 /// The state of the app, as distinct from the state of the window: no
@@ -242,6 +263,16 @@ mod tests {
         // High Contrast wins over the running dark theme.
         assert_eq!(handle_settings_changed(&mut s, ThemeChoice { dark: true, high_contrast: true }), Effect::Repaint);
         assert_eq!(s.theme, HIGH_CONTRAST);
+    }
+
+    #[test]
+    fn the_chrome_follows_the_palette_not_the_probe() {
+        assert!(!wants_dark_chrome(LIGHT));
+        assert!(wants_dark_chrome(DARK));
+        assert!(wants_dark_chrome(HIGH_CONTRAST));
+        // A future palette needs no new decision: dark paper, dark chrome.
+        let midnight = Theme { paper: Rgba(16, 24, 48, 255), ..DARK };
+        assert!(wants_dark_chrome(midnight));
     }
 
     #[test]
