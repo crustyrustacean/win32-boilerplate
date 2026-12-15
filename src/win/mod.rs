@@ -21,9 +21,11 @@
 // Each feature costs compile time.
 
 mod airlock;
+mod bridge;
 mod d2d;
 mod dialog;
 mod file;
+mod http;
 mod menu;
 mod message;
 mod paint;
@@ -44,6 +46,12 @@ use crate::app::{self, AppState};
 use airlock::WindowBundle;
 use d2d::D2dRenderer;
 use menu::Menu;
+
+/// Test-only: the real network path, for the hand-run smoke test.
+#[doc(hidden)]
+pub fn smoke_get(url: &str) -> Result<String> {
+    http::get(url)
+}
 
 /// Creates one window that owns `state` (and its renderer), and pumps
 /// messages until the app quits.

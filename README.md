@@ -253,6 +253,66 @@ exactly how the unsaved-changes prompt will land.
 
 ---
 
+## Networking: the worker bridge
+
+The README's direction #6, made real. The message loop is single-threaded,
+`WndProc` blocks the whole window, and there is no async runtime: anything
+with guaranteed latency leaves the thread and posts its result home as a
+message. Networking is file I/O where the latency is *guaranteed* rather
+than occasional, so it is where the bridge had to be built first.
+
+```
+app.rs      Effect::Fetch(url)          the app decides WHAT
+   |
+airlock     execute(Fetch) -> bridge::spawn(hwnd, move || http::get(&url))
+   |
+bridge.rs   std::thread ---- the worker runs the job -----------------+
+                          (the UI thread keeps pumping messages)     |
+   |                                                                   |
+   |   PostMessageW(hwnd, WM_APP+1, 0, Box::into_raw(result))  <------+
+   v
+airlock     MSG_DONE arm -> bridge::take(lparam)   reclaims and frees the box
+   |         -> app::handle_fetch_done / handle_fetch_failed   pure
+   v
+            execute(effect)                                   Repaint or Report
+```
+
+The same law, one thread over: **the app decides; the floor acts.** The
+fetch has a lifecycle the app owns (`fetching`, `handle_fetch_started` /
+`done` / `failed`), the one-at-a-time rule is a tested pure function
+(`handle_fetch`), and the floor's whole job is to run a closure somewhere
+else and hand the result back as owned data.
+
+Three facts make it work, each a [PAIN]:
+
+- **The result crosses a C boundary as a raw pointer** ([PAIN] #22) - the
+  `WM_NCCREATE` parking dance again. The worker boxes the result, posts
+  the pointer, and the arm *must* `take` it, even when there is no state
+  to deliver to (a message can arrive after `WM_NCDESTROY`). The one
+  leak, a failed post to a destroyed window at shutdown, is bounded to
+  one box per in-flight job and documented rather than hidden behind a
+  handshake.
+- **`HWND` is not `Send`** ([PAIN] #26): it is a raw pointer in a
+  newtype, so the thread closure cannot capture it. It is carried as the
+  `isize` it always was and rebuilt on the worker.
+- **WinHTTP is a handle chain with an asymmetric crate surface**
+  ([PAIN] #23) - `AutoHttp` closes every link; the body arrives in
+  chunks ([PAIN] #24); the status code is a wide string ([PAIN] #25).
+
+The bridge is deliberately generic: a job is any `FnOnce() ->
+Result<String> + Send + 'static`. File I/O can adopt it when a large file
+makes the blocking read stop being fine; the fetch is just its first
+customer.
+
+`cargo test` runs none of this: a test that depends on example.com is a
+flaky test. The network path is a hand-run smoke test instead:
+
+```
+cargo test --test smoke -- --ignored --nocapture
+```
+
+---
+
 ## Layout
 
 ## Layout
@@ -265,8 +325,10 @@ src/
 └── win/           the floor: the only directory that names Win32
     ├── mod.rs       register the class, create the window, message loop
     ├── airlock.rs   WndProc, and where effects become Win32 calls
+    ├── bridge.rs    the worker bridge: a thread, and its result posted back
     ├── dialog.rs    the Open / Save file dialogs
     ├── file.rs      the only code that touches the disk
+    ├── http.rs      a blocking GET over WinHTTP, for the worker
     ├── menu.rs      the File menu, built from the app's data
     ├── message.rs   the message box: shows an AppError the app worded
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
@@ -315,6 +377,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 | A file operation | the bytes in `win/file.rs`; the meaning in `app.rs` (`handle_load` / `handle_save_done`) |
 | An error message | an `Incident` variant (what went wrong, as data) and a `describe` arm in `app.rs` — never a string in `win/` |
+| Anything slow | `Effect::Fetch`-style: the app decides, `bridge::spawn` runs it off-thread, the result arrives as a message, a pure handler decides what it means |
+| A new kind of background work | a job for `bridge::spawn` (a closure returning `Result<String>`); the bridge neither knows nor cares what it does |
 
 ---
 
@@ -345,6 +409,11 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 19 | The common dialog's filter is ONE string with embedded nulls and a *double* null terminator; `lStructSize` must be exact or it fails silently | `win/dialog.rs` | **handled** (buffer built by hand; size from `size_of`) |
 | 20 | The file dialog is modal and pumps messages, so `WndProc` re-enters while it is up | `win/dialog.rs`, `win/airlock.rs` | **fixed by rule** (owned snapshot before the dialog; no borrow live across it) |
 | 21 | `MessageBoxW` is *the* message pump: `WndProc` re-enters while the box is up | `win/message.rs` | **fixed by construction** (`Effect::Report` carries an owned `AppError`; no borrow live in `execute`) |
+| 22 | Ownership crosses a C boundary as a raw pointer in an `LPARAM`: a boxed result posted from a worker, reclaimed by the arm | `win/bridge.rs` | **fixed by rule** (`take` frees the box even when the result is refused; a late arrival after `WM_NCDESTROY` is safe, a failed post at shutdown leaks one box - bounded, and said out loud) |
+| 23 | WinHTTP's handle chain is asymmetric in the crate: `Open`/`Connect`/`OpenRequest` return a raw pointer, null on failure; `Send`/`Receive`/`Read`/`Close` return `Result` | `win/http.rs` | **fixed** (`AutoHttp` RAII closes every link; `checked` turns null into an `Err`) |
+| 24 | The body arrives in chunks: `QueryDataAvailable` then `ReadData`, until zero. Read once and the body is silently truncated | `win/http.rs` | **fixed** (the loop) |
+| 25 | The status code comes back from `WinHttpQueryHeaders` as a WIDE STRING in bytes - and the crate ships only the string flag, not `_NUMBER`. A `u32` buffer is `ERROR_INSUFFICIENT_BUFFER` | `win/http.rs` | **fixed** (size query, fill, parse - found by the hand-run smoke test) |
+| 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit

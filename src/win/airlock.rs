@@ -38,9 +38,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
+use super::bridge;
 use super::d2d::D2dRenderer;
 use super::dialog::{self, Which};
 use super::file;
+use super::http;
 use super::menu::Menu;
 use super::message;
 use super::paint;
@@ -240,12 +242,39 @@ unsafe fn dispatch(
                 }
                 Some(Command::Open) => execute(hwnd, open_file(hwnd, bundle)?),
                 Some(Command::Save) => execute(hwnd, save_file(hwnd, bundle)?),
+                Some(Command::Fetch) => {
+                    // The app owns the one-at-a-time rule (handle_fetch).
+                    let effect = bundle.with(|s| app::handle_command(s, Command::Fetch));
+                    execute(hwnd, effect.unwrap_or(Effect::Nothing));
+                }
                 Some(command) => {
                     let effect = bundle.with(|s| app::handle_command(s, command));
                     execute(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
                 None => {
                     // Not ours: an id from some other source. Fall through.
+                }
+            }
+            Ok(LRESULT(0))
+        }
+
+        // A worker finished (win/bridge.rs). [PAIN] #22: the lParam is a
+        // boxed Result; `take` frees it whether or not there is a state
+        // to deliver to - a message can arrive after WM_NCDESTROY.
+        bridge::MSG_DONE => {
+            // SAFETY: every MSG_DONE comes from bridge::spawn with a boxed
+            // result in lParam; taken exactly once, here.
+            if let Some(result) = unsafe { bridge::take(lparam) } {
+                let url = app::EXAMPLE_URL.to_owned();
+                let effect = bundle.with(|s| match result {
+                    Ok(body) => app::handle_fetch_done(s, body),
+                    Err(e) => app::handle_fetch_failed(
+                        s,
+                        app::describe(&app::Incident::FetchFailed { url, reason: e.to_string() }),
+                    ),
+                });
+                if let Some(effect) = effect {
+                    execute(hwnd, effect);
                 }
             }
             Ok(LRESULT(0))
@@ -369,6 +398,15 @@ fn execute(hwnd: HWND, effect: Effect) {
         // The box pumps messages ([PAIN] #21); it is safe because the
         // effect is owned data and no borrow is live here.
         Effect::Report(error) => message::show(hwnd, &error),
+        Effect::Fetch(url) => {
+            // Off the UI thread ([PAIN] #22): the worker fetches and
+            // posts MSG_DONE; nothing is borrowed across the wait. The
+            // handler already set `fetching`; repaint so the header shows
+            // it, then hand the URL to the worker.
+            // SAFETY: plain Win32 call.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            bridge::spawn(hwnd, Box::new(move || http::get(&url)));
+        }
         Effect::Nothing => {}
     }
 }

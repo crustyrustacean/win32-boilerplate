@@ -23,6 +23,8 @@
 // - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
 // - [`Incident`], [`describe`], [`AppError`], [`Severity`]  errors: what went
 //   wrong, as data, and the pure rule that words it for the user
+// - [`handle_fetch_started`], [`handle_fetch_done`], [`handle_fetch_failed`]
+//   networking: a fetch's lifecycle, as pure rules
 //
 // Contract for every handler: take `&mut AppState`, return an `Effect` -
 // what should happen, never how. `src/win/` decides how.
@@ -78,6 +80,8 @@ pub enum Command {
     Open,
     /// Save the document (file I/O sub-system pending).
     Save,
+    /// Fetch the example URL into the document (networking sub-system).
+    Fetch,
     /// Close the window, which ends the message loop.
     Exit,
 }
@@ -121,6 +125,7 @@ pub const MENU: &[MenuItem] = &[
     MenuItem { label: "New", shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
     MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
     MenuItem { label: "Save", shortcut: Some(Shortcut::ctrl('S')), command: Command::Save },
+    MenuItem { label: "Fetch example", shortcut: Some(Shortcut::ctrl('F')), command: Command::Fetch },
     MenuItem { label: "Exit", shortcut: None, command: Command::Exit },
 ];
 
@@ -192,6 +197,16 @@ pub enum Incident {
         /// The std classification, carried as plain data.
         kind: std::io::ErrorKind,
     },
+    /// A fetch failed: the URL would not parse, the connection failed,
+    /// the server said no, or the body was not text.
+    FetchFailed {
+        /// The URL, for the message.
+        url: String,
+        /// What the floor learned, already in plain words ("connection
+        /// failed", "HTTP 404", "not UTF-8 text"). The floor reports what
+        /// happened; `describe` decides how to say it.
+        reason: String,
+    },
 }
 
 /// Words an incident for the user. Pure: same incident, same message.
@@ -200,9 +215,17 @@ pub enum Incident {
 /// read it. The floor's `execute` renders the result; it never invents a
 /// word.
 pub fn describe(incident: &Incident) -> AppError {
+    if let Incident::FetchFailed { url, reason } = incident {
+        return AppError {
+            title: "Fetch".to_owned(),
+            message: format!("Could not fetch {url}: {reason}."),
+            severity: Severity::Error,
+        };
+    }
     let (title, verb, path, kind) = match incident {
         Incident::OpenFailed { path, kind } => ("Open", "open", path, *kind),
         Incident::SaveFailed { path, kind } => ("Save", "save", path, *kind),
+        Incident::FetchFailed { .. } => unreachable!("handled above"),
     };
     let name = path
         .file_name()
@@ -227,6 +250,55 @@ fn reason_for(kind: std::io::ErrorKind, writing: bool) -> String {
         PermissionDenied => "access is denied".to_owned(),
         _ => "the system reported an error".to_owned(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Networking
+//
+// A fetch has a lifecycle, and the lifecycle is the app's: STARTED (the
+// request is on its way; the UI shows "fetching..."), DONE (bytes arrived;
+// the app decides what they mean), FAILED (the floor classified the
+// failure; `describe` words it). The floor owns the thread and the socket
+// (win/bridge.rs, win/http.rs); none of it is visible here except as
+// effects and handlers.
+//
+// The example: the body becomes the document's text. A real app replaces
+// EXAMPLE_URL and the "what the bytes mean" rule in handle_fetch_done.
+// ---------------------------------------------------------------------------
+
+/// The URL the example fetches. Something small and stable.
+pub const EXAMPLE_URL: &str = "https://example.com/";
+
+/// The user asked for a fetch. One at a time: while one is in flight the
+/// request is ignored - a second would deliver two results for one
+/// `fetching` flag, and the app, not the floor, owns that rule.
+pub fn handle_fetch(s: &mut AppState) -> Effect {
+    if s.fetching {
+        return Effect::Nothing;
+    }
+    s.fetching = true;
+    Effect::Fetch(EXAMPLE_URL.to_owned())
+}
+
+/// A fetch began: the floor has started the worker. The UI shows that
+/// work is in flight.
+pub fn handle_fetch_started(s: &mut AppState) -> Effect {
+    s.fetching = true;
+    Effect::Repaint
+}
+
+/// The fetch finished; `body` is what came back. The app decides what it
+/// means: here, it is the document's new text.
+pub fn handle_fetch_done(s: &mut AppState, body: String) -> Effect {
+    s.fetching = false;
+    s.doc = Doc { text: body, path: None, dirty: true };
+    Effect::Repaint
+}
+
+/// The fetch failed; `error` is already worded for the user.
+pub fn handle_fetch_failed(s: &mut AppState, error: AppError) -> Effect {
+    s.fetching = false;
+    Effect::Report(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -352,13 +424,22 @@ pub struct AppState {
     pub theme: Theme,
     /// The document.
     pub doc: Doc,
+    /// A fetch is in flight. The window is a pure function of this too.
+    pub fetching: bool,
 }
 
 /// A fresh app: no clicks, no size, and the light palette - the explicit
 /// decision `#[derive(Default)]` would have papered over with black.
 impl Default for AppState {
     fn default() -> Self {
-        Self { clicks: 0, last_click: None, size: (0, 0), theme: LIGHT, doc: Doc::default() }
+        Self {
+            clicks: 0,
+            last_click: None,
+            size: (0, 0),
+            theme: LIGHT,
+            doc: Doc::default(),
+            fetching: false,
+        }
     }
 }
 
@@ -371,6 +452,12 @@ pub enum Effect {
     /// Show an error to the user. Owned data by construction (\[PAIN\] #21:
     /// the box pumps messages, so nothing may be borrowed across it).
     Report(AppError),
+    /// Fetch a URL off the UI thread. The floor runs it on a worker and
+    /// posts the result back as a message, which becomes a call to
+    /// [`handle_fetch_done`] or [`handle_fetch_failed`]. Owned: the URL
+    /// moves to the worker, and the state is never borrowed across the
+    /// wait (the UI thread keeps pumping meanwhile).
+    Fetch(String),
     /// Do nothing.
     Nothing,
 }
@@ -403,7 +490,8 @@ pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
 /// crosses a draw call.
 pub fn header_text(s: &AppState) -> String {
     let dirty = if s.doc.dirty { "*" } else { "" };
-    format!("{}{dirty} \u{2014} clicks: {}", s.doc.display_name(), s.clicks)
+    let status = if s.fetching { " (fetching...)" } else { "" };
+    format!("{}{dirty}{status} \u{2014} clicks: {}", s.doc.display_name(), s.clicks)
 }
 
 /// The user changed a system setting. `choice` is the floor's fresh probe
@@ -442,6 +530,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         }
         // Intercepted by the floor; reaching here means the floor has no
         // implementation yet, so the honest answer is "nothing happened".
+        Command::Fetch => handle_fetch(s),
         Command::Open | Command::Save | Command::Exit => Effect::Nothing,
     }
 }
@@ -616,6 +705,50 @@ mod tests {
             kind: std::io::ErrorKind::Unsupported,
         });
         assert!(e.message.ends_with("the system reported an error."), "{}", e.message);
+    }
+
+    #[test]
+    fn a_fetch_lifecycle_is_pure_state() {
+        let mut s = AppState::default();
+        assert!(!s.fetching);
+        assert_eq!(handle_fetch_started(&mut s), Effect::Repaint);
+        assert!(s.fetching);
+        assert!(header_text(&s).contains("(fetching...)"));
+
+        assert_eq!(handle_fetch_done(&mut s, "hello".into()), Effect::Repaint);
+        assert!(!s.fetching);
+        assert_eq!(s.doc.text, "hello");
+        assert!(s.doc.dirty, "a fetched document is unsaved");
+        assert!(!s.doc.is_named());
+
+        let err = describe(&Incident::OpenFailed { path: "x".into(), kind: std::io::ErrorKind::Other });
+        s.fetching = true;
+        assert_eq!(handle_fetch_failed(&mut s, err.clone()), Effect::Report(err));
+        assert!(!s.fetching);
+    }
+
+    #[test]
+    fn fetch_is_a_menu_command_that_returns_the_effect() {
+        let mut s = AppState::default();
+        assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Fetch(EXAMPLE_URL.to_owned()));
+        assert!(s.fetching, "asking marks it in flight");
+    }
+
+    #[test]
+    fn a_second_fetch_while_one_is_in_flight_is_ignored() {
+        let mut s = AppState::default();
+        assert!(matches!(handle_command(&mut s, Command::Fetch), Effect::Fetch(_)));
+        assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Nothing);
+    }
+
+    #[test]
+    fn a_fetch_failure_is_worded_with_its_url_and_reason() {
+        let e = describe(&Incident::FetchFailed {
+            url: "https://example.com/".into(),
+            reason: "HTTP 404".into(),
+        });
+        assert_eq!(e.title, "Fetch");
+        assert_eq!(e.message, "Could not fetch https://example.com/: HTTP 404.");
     }
 
     #[test]
