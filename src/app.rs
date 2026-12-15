@@ -20,6 +20,7 @@
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENU`], [`command`]  the File menu, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
+// - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
 //
 // Contract for every handler: take `&mut AppState`, return an `Effect` -
 // what should happen, never how. `src/win/` decides how.
@@ -49,6 +50,21 @@ pub struct Doc {
     pub path: Option<std::path::PathBuf>,
     /// Changed since the last load or save.
     pub dirty: bool,
+}
+
+impl Doc {
+    /// True once the document has a path: Open or Save has named it.
+    pub fn is_named(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// The name to show: the file's, or "Untitled".
+    pub fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
 }
 
 /// What the user asked the app to do, by menu item or accelerator.
@@ -278,11 +294,13 @@ pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
     Effect::Repaint
 }
 
-/// The text in the header strip. A pure function of the state: the floor
-/// snapshots it into the frame, so no borrow of `AppState` ever crosses a
-/// draw call.
+/// The text in the header strip: the document's name, a `*` when it has
+/// unsaved changes, and the click count. A pure function of the state: the
+/// floor snapshots it into the frame, so no borrow of `AppState` ever
+/// crosses a draw call.
 pub fn header_text(s: &AppState) -> String {
-    format!("Native Win32 from Rust \u{2014} clicks: {}", s.clicks)
+    let dirty = if s.doc.dirty { "*" } else { "" };
+    format!("{}{dirty} \u{2014} clicks: {}", s.doc.display_name(), s.clicks)
 }
 
 /// The user changed a system setting. `choice` is the floor's fresh probe
@@ -325,6 +343,23 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
     }
 }
 
+/// The floor read a file: replace the document with its `text`, remember
+/// `path`, and the document is clean.
+///
+/// Pure - the floor did the reading (win/file.rs) and hands over owned
+/// data; the app decides what it means. Repaints, because the window is a
+/// pure function of the state and the state just changed.
+pub fn handle_load(s: &mut AppState, text: String, path: std::path::PathBuf) -> Effect {
+    s.doc = Doc { text, path: Some(path), dirty: false };
+    Effect::Repaint
+}
+
+/// The floor wrote the file: the document is now clean.
+pub fn handle_save_done(s: &mut AppState) -> Effect {
+    s.doc.dirty = false;
+    Effect::Repaint
+}
+
 // No window needed: call a handler, check the state and the effect.
 #[cfg(test)]
 mod tests {
@@ -342,9 +377,43 @@ mod tests {
     #[test]
     fn the_header_shows_the_click_count() {
         let mut s = AppState::default();
-        assert_eq!(header_text(&s), "Native Win32 from Rust \u{2014} clicks: 0");
+        assert_eq!(header_text(&s), "Untitled \u{2014} clicks: 0");
         handle_click(&mut s, 0, 0);
-        assert_eq!(header_text(&s), "Native Win32 from Rust \u{2014} clicks: 1");
+        assert_eq!(header_text(&s), "Untitled \u{2014} clicks: 1");
+    }
+
+    #[test]
+    fn loading_replaces_the_document_and_makes_it_clean() {
+        let mut s = AppState {
+            doc: Doc { text: "old".into(), dirty: true, ..Doc::default() },
+            ..AppState::default()
+        };
+        let path = std::path::PathBuf::from("notes.txt");
+        assert_eq!(handle_load(&mut s, "new".into(), path.clone()), Effect::Repaint);
+        assert_eq!(s.doc, Doc { text: "new".into(), path: Some(path), dirty: false });
+    }
+
+    #[test]
+    fn saving_clears_the_dirty_mark_and_the_header_shows_both() {
+        let mut s = AppState::default();
+        assert_eq!(s.doc.display_name(), "Untitled");
+        assert!(!s.doc.is_named());
+        // Unnamed and clean: bare name.
+        assert!(header_text(&s).starts_with("Untitled \u{2014}"));
+
+        // Dirty, still unnamed: the star comes first.
+        s.doc.dirty = true;
+        assert!(header_text(&s).starts_with("Untitled* \u{2014}"));
+
+        // Saved: the star goes.
+        assert_eq!(handle_save_done(&mut s), Effect::Repaint);
+        assert!(!s.doc.dirty);
+
+        // Named: the file's name.
+        let path = std::path::PathBuf::from("notes.txt");
+        handle_load(&mut s, String::new(), path);
+        assert!(s.doc.is_named());
+        assert_eq!(s.doc.display_name(), "notes.txt");
     }
 
     #[test]

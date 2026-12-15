@@ -22,6 +22,8 @@
 
 mod airlock;
 mod d2d;
+mod dialog;
+mod file;
 mod menu;
 mod paint;
 mod theme;

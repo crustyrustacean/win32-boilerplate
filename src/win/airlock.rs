@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::d2d::D2dRenderer;
+use super::dialog::{self, Which};
+use super::file;
 use super::menu::Menu;
 use super::paint;
 use super::theme;
@@ -235,6 +237,8 @@ unsafe fn dispatch(
                     // SAFETY: plain Win32 call.
                     unsafe { DestroyWindow(hwnd)? };
                 }
+                Some(Command::Open) => execute(hwnd, open_file(hwnd, bundle)?),
+                Some(Command::Save) => execute(hwnd, save_file(hwnd, bundle)?),
                 Some(command) => {
                     let effect = bundle.with(|s| app::handle_command(s, command));
                     execute(hwnd, effect.unwrap_or(Effect::Nothing));
@@ -291,6 +295,49 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
         (0..256).map(|i| *ptr.add(i)).take_while(|&u| u != 0).collect::<Vec<u16>>()
     };
     String::from_utf16(&wide).ok()
+}
+
+/// File > Open: ask which file, read it, hand the text to the app.
+///
+/// The rule this flow exists to demonstrate: the dialog PUMPS MESSAGES
+/// ([PAIN] #20), so no borrow of the bundle may be alive while it is up.
+/// Everything the dialog needs is copied out first; the bundle is touched
+/// again only after the dialog has returned.
+fn open_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
+    // Owned copy; the borrow ends here.
+    let current = bundle.read(|s| s.doc.path.clone()).flatten();
+    let Some(path) = dialog::choose(hwnd, Which::Open, current.as_deref()) else {
+        return Ok(Effect::Nothing); // cancelled, or failed (already logged)
+    };
+    let text = file::read(&path)?;
+    let effect = bundle.with(|s| app::handle_load(s, text, path));
+    Ok(effect.unwrap_or(Effect::Nothing))
+}
+
+/// File > Save: ask for a name if the document has none, write it, tell
+/// the app. Same borrow discipline as `open_file`.
+fn save_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
+    // Owned copy; the borrow ends here.
+    let (current, text) = bundle
+        .read(|s| (s.doc.path.clone(), s.doc.text.clone()))
+        .unwrap_or_default();
+    let path = match current {
+        Some(path) => path,
+        None => {
+            // Unnamed: this is "Save As" by another name.
+            let Some(path) = dialog::choose(hwnd, Which::Save, None) else {
+                return Ok(Effect::Nothing);
+            };
+            path
+        }
+    };
+    file::write(&path, &text)?;
+    // Remember the path too, so the next Save does not ask again.
+    let effect = bundle.with(|s| {
+        s.doc.path = Some(path);
+        app::handle_save_done(s)
+    });
+    Ok(effect.unwrap_or(Effect::Nothing))
 }
 
 /// A size with no zero dimension (a minimized window has nothing to resize).

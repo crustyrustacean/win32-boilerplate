@@ -168,9 +168,47 @@ Three Win32 facts make it work, each a [PAIN] in `menu.rs`:
 
 Commands whose whole meaning is platform work — `Open`, `Save`, `Exit` —
 are intercepted by the floor's `WM_COMMAND` arm and never reach the app's
-pure handler as work: `Exit` calls `DestroyWindow`; `Open`/`Save` are the
-file I/O sub-system's to implement, and return `Effect::Nothing` until
-then. `New` is the model: a pure rule with a test.
+pure handler as work: `Exit` calls `DestroyWindow`; `Open` and `Save` are
+the file I/O sub-system's, below. `New` is the model: a pure rule with a
+test.
+
+---
+
+## File I/O
+
+Three small modules, and the same law:
+
+- **`win/file.rs`** — the only code that touches the disk. `read` and
+  `write`, via `std::fs`: no unsafe, honest blocking at this scale. A file
+  a human just chose is fast; the worker-thread bridge (arriving with
+  networking) exists for when that stops being true.
+- **`win/dialog.rs`** — "which file?" The common Open/Save dialogs,
+  returning a `PathBuf` as plain data, or `None` on cancel.
+- **`app.rs`** — the meaning. `handle_load(text, path)` replaces the
+  document and marks it clean; `handle_save_done` clears the dirty mark.
+  Both pure, both tested. The header shows the document's name and a `*`
+  when it has unsaved changes.
+
+The flow, for Open: copy the current path out of the state (owned, so no
+borrow is alive), show the dialog, read the file, hand `text` and `path`
+to `handle_load`, execute the effect. Save is the same shape, and asks
+for a name only when the document has none — which makes it "Save As" by
+another name.
+
+Two Win32 facts, each a [PAIN]:
+
+- **The filter is one string with embedded nulls** ([PAIN] #19):
+  `"Text files *.txt All files *.*  "`. `w!` cannot express it, so
+  the buffer is built by hand — and `lStructSize` must be exact, or the
+  dialog fails with no visible symptom.
+- **The dialog is modal and pumps messages** ([PAIN] #20) — the most
+  concrete case of the reentrancy rule. `WndProc` re-enters while it is
+  up, so nothing may borrow the state across `choose`.
+
+Deferred, deliberately: a real error dialog (errors go to stderr in debug
+builds for now — a message box is itself a [PAIN] #3 case), the unsaved-
+changes prompt on New/Open/Exit, BOM and CRLF handling, and the COM
+`IFileOpenDialog` with its nicer boxes.
 
 ---
 
@@ -186,6 +224,8 @@ src/
 └── win/           the floor: the only directory that names Win32
     ├── mod.rs       register the class, create the window, message loop
     ├── airlock.rs   WndProc, and where effects become Win32 calls
+    ├── dialog.rs    the Open / Save file dialogs
+    ├── file.rs      the only code that touches the disk
     ├── menu.rs      the File menu, built from the app's data
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
     ├── theme.rs     the theme probes: registry + SPI, as plain data
@@ -231,6 +271,7 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A menu item | one line in `app.rs`'s `MENU`, one arm in `handle_command`; the floor builds the rest |
 | A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
+| A file operation | the bytes in `win/file.rs`; the meaning in `app.rs` (`handle_load` / `handle_save_done`) |
 
 ---
 
@@ -258,6 +299,8 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 16 | Ctrl combinations never arrive as `WM_CHAR`; only an accelerator table makes Ctrl+S mean "save" and not "type s" | `win/menu.rs`, `win/mod.rs` | **fixed** (`TranslateAcceleratorW` before `TranslateMessage`) |
 | 17 | `AppendMenuW`'s first argument is *which list*; the flags say *what kind of item* | `win/menu.rs` | documented; the floor only translates `MENU` |
 | 18 | With `MF_POPUP`, the popup's `HMENU` rides in the `usize` slot and the last argument is the label — the signature says otherwise | `win/menu.rs` | **handled** (commented at the call) |
+| 19 | The common dialog's filter is ONE string with embedded nulls and a *double* null terminator; `lStructSize` must be exact or it fails silently | `win/dialog.rs` | **handled** (buffer built by hand; size from `size_of`) |
+| 20 | The file dialog is modal and pumps messages, so `WndProc` re-enters while it is up | `win/dialog.rs`, `win/airlock.rs` | **fixed by rule** (owned snapshot before the dialog; no borrow live across it) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
