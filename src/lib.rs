@@ -25,6 +25,8 @@
 //   win::bridge    the worker bridge: a thread, and its result posted back
 //                  as a message. Anything slow goes through it.
 //   win::http      a blocking GET over WinHTTP, meant for the bridge
+//   win::instance  one app, one window: the named mutex, and a second
+//                  launch handing its path to the first
 //
 // The rule that shapes everything: **the app decides, the floor acts.**
 // Handlers in `app` take `&mut AppState` and return an `Effect` — an

@@ -34,6 +34,18 @@ public class S {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  public static IntPtr ForPid(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == pid) { var c = new StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "RustWin32Boilerplate") { found = h; return false; } }
+      return true; }, IntPtr.Zero);
+    return found;
+  }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 "@
@@ -43,7 +55,10 @@ $script:failures = 0
 $script:p = $null
 
 function Start-App {
-  $script:p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError "$env:TEMP\smoke_err.txt"
+  Start-AppWith @()
+}
+function Start-AppWith($argList) {
+  $script:p = if ($argList.Count) { Start-Process -FilePath $Exe -ArgumentList $argList -PassThru -RedirectStandardError "$env:TEMP\smoke_err.txt" } else { Start-Process -FilePath $Exe -PassThru -RedirectStandardError "$env:TEMP\smoke_err.txt" }
   for ($i = 0; $i -lt 50; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
   if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "the window never appeared" }
   $p.Refresh(); return $p.MainWindowHandle
@@ -140,6 +155,30 @@ function Scenario-AboutAndHelp {
   Stop-App
 }
 
+function Scenario-LaunchPathAndSingleInstance {
+  "a path on the command line, and one app / one window"
+  $f1 = "$env:TEMP\smoke_one.txt"; Set-Content -Path $f1 -Value "first file" -NoNewline
+  $f2 = "$env:TEMP\smoke_two.txt"; Set-Content -Path $f2 -Value "second file" -NoNewline
+  try {
+    $h = Start-AppWith @("`"$f1`"")
+    Check "launch path opens the file" (Wait-Title $h "smoke_one.txt") ("got '" + (Title $h) + "'")
+    # A second instance with ANOTHER path: it hands off and exits; the first shows the new file.
+    $p2 = Start-Process -FilePath $Exe -ArgumentList "`"$f2`"" -PassThru
+    $p2.WaitForExit(5000) | Out-Null
+    Check "second instance exits" $p2.HasExited "still running"
+    Check "the first window opened the handed-off file" (Wait-Title $h "smoke_two.txt") ("got '" + (Title $h) + "'")
+    Check "the first window is the one still running" (-not $p.HasExited) "first exited"
+    # A second instance with NO path: exits, changes nothing.
+    $p3 = Start-Process -FilePath $Exe -PassThru
+    $p3.WaitForExit(5000) | Out-Null
+    Check "second instance without a path exits" $p3.HasExited "still running"
+    Check "and the first is unchanged" ((Title $h) -eq "smoke_two.txt") ("got '" + (Title $h) + "'")
+  } finally {
+    Stop-App
+    Remove-Item $f1, $f2 -ErrorAction SilentlyContinue
+  }
+}
+
 function Scenario-CleanClose {
   "clean document closes without a prompt"
   $h = Start-App
@@ -156,6 +195,7 @@ try {
   Scenario-LaunchAndTitle
   Scenario-UnsavedTriad
   Scenario-AboutAndHelp
+  Scenario-LaunchPathAndSingleInstance
   Scenario-CleanClose
 } catch {
   "  FAIL  harness error: $_"

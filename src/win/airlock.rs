@@ -33,11 +33,12 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, SWP_NOACTIVATE, SWP_NOZORDER,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY,
-    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    SetWindowPos, SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, SWP_NOACTIVATE,
+    SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
+    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::bridge;
@@ -188,6 +189,32 @@ unsafe fn dispatch(
                 b.renderer.resize(px)?;
             }
             Ok(LRESULT(0))
+        }
+
+        // A second instance found this window and asked it to open a
+        // file (single-instance handoff, win/instance.rs). WM_COPYDATA is
+        // the sanctioned cross-process message: Windows marshals the
+        // buffer, so - for once - the pointer in lParam IS valid here,
+        // for the duration of the call. It is a discard if the document
+        // is dirty, so it goes through the same question as File > Open.
+        WM_COPYDATA => {
+            // SAFETY: for WM_COPYDATA lParam points at a COPYDATASTRUCT
+            // valid for this call; the payload's pointer is inside it.
+            let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+            let bytes = unsafe {
+                std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)
+            };
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return Ok(LRESULT(0));
+            };
+            let path = std::path::PathBuf::from(text.trim_end_matches(' '));
+            if may_discard(hwnd, bundle, app::Pending::Open) {
+                match open_path(bundle, path) {
+                    Ok(effect) => act(hwnd, bundle, effect),
+                    Err(e) => eprintln!("open handoff: {e}"),
+                }
+            }
+            Ok(LRESULT(1))
         }
 
         // The window moved to a monitor with a different scale, or the
@@ -454,6 +481,24 @@ fn open_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
     let Some(path) = dialog::choose(hwnd, Which::Open, current.as_deref()) else {
         return Ok(Effect::Nothing); // cancelled, or failed (already logged)
     };
+    open_path(bundle, path)
+}
+
+/// The launch path (win/mod.rs): read it and load it, reporting a failure
+/// the normal way. The document is empty at launch, so no discard
+/// question. `pub(super)` for mod.rs, which owns the window's creation.
+pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
+    let bundle = BundlePtr::get(hwnd);
+    match open_path(bundle, path) {
+        Ok(effect) => act(hwnd, bundle, effect),
+        Err(e) => eprintln!("launch open: {e}"),
+    }
+}
+
+/// Opens a specific file: the dialog path above, a launch argument, or a
+/// handoff from a second instance. Reads it (the floor), hands the app
+/// owned data. Same error wording as every other open.
+fn open_path(bundle: BundlePtr, path: std::path::PathBuf) -> windows::core::Result<Effect> {
     // The floor classifies; the app words it.
     let text = match file::read(&path) {
         Ok(text) => text,

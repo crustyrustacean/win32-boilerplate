@@ -8,5 +8,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> win32_boilerplate::Result<()> {
-    win32_boilerplate::win::run("win32-boilerplate", 800, 500, Default::default())
+    // A path on the command line is a file to open ("Open with", a
+    // shortcut). Everything after the program's name, if anything.
+    let launch = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    win32_boilerplate::win::run("win32-boilerplate", 800, 500, Default::default(), launch)
 }

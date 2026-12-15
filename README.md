@@ -327,6 +327,34 @@ is in flight - because that is what the taskbar and Alt+Tab show; the
 status bar is what is happening *now*. Both are pure, both are tested,
 and the floor only draws them.
 
+### One app, one window: the launch path and single instance
+
+"Open with" in Explorer, a shortcut, a second double-click: each is a
+new process with a path on its command line. The convention is that the
+SECOND process does not make a window - it finds the first one and hands
+it the path. `win/instance.rs` is that handoff, on two Win32 facts:
+
+- **A named mutex** is the "is one already running" probe:
+  `CreateMutexW` returns `ERROR_ALREADY_EXISTS` in every process after
+  the first. The kernel closes it when the process exits, so a crash
+  leaves no stale "running" flag - which is why a lock file is the wrong
+  tool here.
+- **`WM_COPYDATA`** is THE sanctioned way to send bytes to another
+  process's window: Windows copies the buffer across for the duration of
+  the call, so - for once in this codebase - the pointer in `lParam` is
+  genuinely valid where it lands ([PAIN] #31 is where its struct lives).
+  It is a *Send*, not a Post: the sender waits for the receiver to finish
+  reading.
+
+The window is found by CLASS name, not title - the title is the document,
+the class is the app. And the receiving arm does nothing new: a handed-off
+path is an Open with a known path, so it goes through the same
+`may_discard` question and the same `open_path` as the menu item.
+
+`main.rs` reads the argument (`args_os().nth(1)`), and `run()` opens it
+after the window exists - so a bad path gets the normal error box rather
+than a silent exit.
+
 ### DPI
 
 The window is per-monitor DPI aware, which is two facts and a message:
@@ -455,6 +483,7 @@ src/
     ├── dialog.rs    the Open / Save file dialogs
     ├── file.rs      the only code that touches the disk
     ├── http.rs      a blocking GET over WinHTTP, for the worker
+    ├── instance.rs  one app, one window: the named mutex and the handoff
     ├── menu.rs      the File menu, built from the app's data
     ├── message.rs   the message box: shows an AppError the app worded
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
@@ -500,6 +529,7 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A color | `app.rs` palettes and `theme_for`; never a literal in `d2d.rs` |
 | A menu item | one line in `app.rs`'s `MENUS`, one arm in `handle_command`; the floor builds the rest |
 | A whole menu | one more `Menu` in `MENUS`; ids keep counting across it, so nothing else moves |
+| A file on the command line, a second launch | `main.rs` reads the argument; `win/instance.rs` decides first-or-second and hands off; the first opens it through the same path as File > Open |
 | App identity / version | `APP_NAME` and `about()` in `app.rs`, both `env!`-read from `Cargo.toml` at compile time |
 | A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
@@ -546,6 +576,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 26 | `HWND` is a raw pointer in a newtype, so it is not `Send`: a thread closure cannot capture it | `win/bridge.rs` | **fixed** (carried as the `isize` it is, rebuilt on the worker) |
 | 27 | A message box is modal, but it is not *blocking* for the window: it pumps messages, so the menu works while the "save changes?" box is up. A second New/Open/close arriving then would show a second box, and two answers land on one document | `app.rs`, `win/airlock.rs` | **fixed by rule** (`discard_verdict` refuses any request while one is pending - the FIRST question wins; `pending` is app state, so the rule is a windowless test) |
 | 29 | Nothing declares DPI awareness, so the process is DPI-unaware: Windows bitmap-stretches the window on a scaled monitor (blurry), and `GetDpi` reports 96 because that is all an unaware process may see. Every screenshot looked fine on a 125% session and was a stretched 96-DPI bitmap | `win/mod.rs` | **fixed** (`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before any window; the other half is scaling the requested DIP size to pixels at creation, or the aware window is just a small one) |
+| 31 | `WM_COPYDATA` lives in `UI::WindowsAndMessaging`, but its `COPYDATASTRUCT` lives in `System::DataExchange` - its own Cargo feature. And `CreateMutexW` is gated on `Win32_Security` *as well as* `Win32_System_Threading`, because its first parameter is a `SECURITY_ATTRIBUTES` pointer - even when you pass `None`. A function's feature gate covers every type in its signature | `win/instance.rs` | **documented**; the compiler finds both, memory finds neither |
 | 30 | `WM_DPICHANGED`: `wParam`'s HIWORD is the new DPI and `lParam` is a POINTER to a RECT - Windows' suggested size at the new scale. Ignoring it leaves the window the wrong size for its content; a null pointer (a message posted from outside the process) must not be dereferenced | `win/airlock.rs` | **fixed** (resizes to the suggestion; the renderer drops its target so it is rebuilt at the new DPI - the device-loss recovery, for the same reason) |
 | 28 | A Rust match GUARD that returns false falls through to the next arm. `Some(Command::New) if may_discard(..)` meant "if the user cancels, treat it as not-New" - and the next arm ran New anyway, discarding the document on every Cancel | `win/airlock.rs` | **fixed** (an explicit `if` inside the arm). Shipped in 0.8.1, caught by the smoke harness the next day - the hand-run screenshot was taken before the repaint |
 

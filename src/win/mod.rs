@@ -26,6 +26,7 @@ mod d2d;
 mod dialog;
 mod file;
 mod http;
+mod instance;
 mod menu;
 mod message;
 mod paint;
@@ -70,7 +71,20 @@ pub fn smoke_get(url: &str) -> Result<String> {
 /// One window per call, and the call does not return while it lives. To
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
-pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> {
+pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option<std::path::PathBuf>) -> Result<()> {
+    // One app, one window (win/instance.rs). If another instance is
+    // already running, this process hands it the launch path and exits
+    // without ever making a window. The mutex is held by the `first`
+    // binding for the life of this function - i.e. of the process.
+    let first = match instance::claim() {
+        instance::Claim::First(handle) => Some(handle),
+        instance::Claim::Second => {
+            instance::handoff(launch.as_deref());
+            return Ok(());
+        }
+    };
+    let _ = &first;
+
     // Per-monitor DPI awareness, BEFORE any window exists. [PAIN] #29:
     // without this the process is DPI-unaware - Windows bitmap-stretches
     // the window on a scaled monitor (blurry), and GetDpi reports 96
@@ -168,6 +182,14 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState) -> Result<()> 
         (&*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowBundle)).menu.attach(hwnd)?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
+
+        // A file on the command line ("Open with", a shortcut, a second
+        // instance's handoff): open it through the same path as the menu,
+        // now that there is a window to report a failure to. The bundle
+        // was parked by WM_NCCREATE during CreateWindowExW.
+        if let Some(path) = launch {
+            airlock::open_at_launch(hwnd, path);
+        }
     }
 
     // The message loop: events are pulled from a queue and handed to WndProc.
