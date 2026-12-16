@@ -489,12 +489,6 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
     String::from_utf16(&wide).ok()
 }
 
-/// File > Open: ask which file, read it, hand the text to the app.
-///
-/// The rule this flow exists to demonstrate: the dialog PUMPS MESSAGES
-/// ([PAIN] #20), so no borrow of the bundle may be alive while it is up.
-/// Everything the dialog needs is copied out first; the bundle is touched
-/// again only after the dialog has returned.
 /// Whether the way is clear to discard the document for `intent`.
 ///
 /// The app decides (`discard_verdict`); if it wants a question asked,
@@ -550,6 +544,12 @@ fn close(hwnd: HWND) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// File > Open: ask which file, read it, hand the text to the app.
+///
+/// The rule this flow exists to demonstrate: the dialog PUMPS MESSAGES
+/// ([PAIN] #20), so no borrow of the bundle may be alive while it is up.
+/// Everything the dialog needs is copied out first; the bundle is touched
+/// again only after the dialog has returned.
 fn open_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // Owned copy; the borrow ends here.
     let current = bundle(hwnd).read(|s| s.doc.path.clone()).flatten();

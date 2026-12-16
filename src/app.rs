@@ -162,7 +162,7 @@ pub fn about() -> AppError {
         message: format!(
             "{} {}
 
-A Win32 starter in Rust: Direct2D and DirectWrite on the              windowing floor, and a windowless app layer above it.",
+A Win32 starter in Rust: Direct2D and DirectWrite on the windowing floor, and a windowless app layer above it.",
             APP_NAME,
             env!("CARGO_PKG_VERSION"),
         ),
@@ -268,14 +268,14 @@ pub enum Incident {
         /// The std classification, carried as plain data.
         kind: std::io::ErrorKind,
     },
-    /// A fetch failed: the URL would not parse, the connection failed,
-    /// the server said no, or the body was not text.
     /// A dirty document is about to be discarded, and the user has not
     /// said whether that is fine.
     UnsavedChanges {
         /// What to call the document ("Untitled", or its file name).
         name: String,
     },
+    /// A fetch failed: the URL would not parse, the connection failed,
+    /// the server said no, or the body was not text.
     FetchFailed {
         /// The URL, for the message.
         url: String,
@@ -434,9 +434,6 @@ pub const DARK: Theme = Theme {
     marker: Rgba(255, 215, 0, 255),
 };
 
-/// The high-contrast palette, per the accessibility guidance: pure black on
-/// white, bold accent. Built from scratch, not from the system palette -
-/// a deliberate simplification for this starter.
 /// The High Contrast palette of LAST RESORT: what to use when High
 /// Contrast is on and the user's system colors could not be read. The
 /// real colors come from `GetSysColor` via [`ThemeChoice::system`].
@@ -620,8 +617,6 @@ pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
 
 /// The text in the header strip: the document's name, a `*` when it has
 /// unsaved changes, and the click count. A pure function of the state: the
-/// floor snapshots it into the frame, so no borrow of `AppState` ever
-/// crosses a draw call.
 /// The window title: the document, whether it is dirty, and whether work
 /// is in flight - the convention every Windows app follows, and what the
 /// taskbar and Alt+Tab show. Pure, so it is testable; the floor sets it
