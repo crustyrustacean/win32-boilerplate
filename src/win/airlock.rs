@@ -72,8 +72,28 @@ pub(super) struct WindowBundle {
 ///
 /// Valid from WM_NCCREATE to WM_NCDESTROY, null outside that. A window's
 /// messages arrive on one thread, so only one call is in progress at a time.
-#[derive(Clone, Copy)]
+///
+/// NOT `Copy`, on purpose, and never passed across a call that can pump
+/// messages ([PAIN] #32). A modal call - `message::ask`, `dialog::choose`,
+/// any MessageBox or common dialog - runs a nested message loop, and
+/// that loop can deliver `WM_NCDESTROY`: the bundle is freed and the
+/// slot nulled while an outer frame still holds a pointer to it. A null
+/// check on that STALE copy passes (the copy is not null; the slot is),
+/// and the next dereference is a use-after-free. So the rule is:
+///
+///   fetch `bundle(hwnd)` fresh  -  use it in one straight run  -  done.
+///
+/// and any function that pumps re-fetches afterwards. The raw pointer is
+/// private to this type: every access goes through a checked method, so
+/// the null check cannot be forgotten ([PAIN] #33 - a SAFETY comment
+/// asserting "is parked" was, four times, all that stood between a
+/// message arriving early and undefined behaviour).
 struct BundlePtr(*mut WindowBundle);
+
+/// The bundle parked in `hwnd`, freshly read. The ONLY way to get one.
+fn bundle(hwnd: HWND) -> BundlePtr {
+    BundlePtr::get(hwnd)
+}
 
 impl BundlePtr {
     /// [PAIN] #4: an isize claims to be a pointer, and nothing verifies it.
@@ -92,26 +112,38 @@ impl BundlePtr {
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
     }
 
-    fn is_null(&self) -> bool {
-        self.0.is_null()
+    /// Runs `f` with the whole bundle if it is parked. The one checked
+    /// door to the raw pointer; `R` must not borrow from the bundle.
+    fn with_bundle<R>(&self, f: impl FnOnce(&mut WindowBundle) -> R) -> Option<R> {
+        if self.0.is_null() {
+            return None;
+        }
+        // SAFETY: non-null, and valid for the lifetime documented above -
+        // and this type is never held across a pump, so "valid" holds for
+        // the whole call.
+        Some(f(unsafe { &mut *self.0 }))
     }
 
     /// Runs `f` with the state if it is parked. `R` must not borrow from it.
     fn with<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
-        if self.0.is_null() {
-            return None;
+        self.with_bundle(|b| f(&mut b.state))
+    }
+
+    /// Teardown: frees the boxed bundle, if parked. The one place the
+    /// pointer is consumed; call it once, at `WM_NCDESTROY`, then
+    /// `unpark` so late messages find null.
+    fn free(self) {
+        if !self.0.is_null() {
+            // SAFETY: from `Box::into_raw` in `run`; freed once, because
+            // the caller unparks the slot immediately after; not aliased,
+            // because nothing holds a `BundlePtr` across a message.
+            drop(unsafe { Box::from_raw(self.0) });
         }
-        // SAFETY: non-null, and valid for the lifetime documented above.
-        Some(f(unsafe { &mut (*self.0).state }))
     }
 
     /// As `with`, but read-only: for taking a snapshot.
     fn read<R>(&self, f: impl FnOnce(&AppState) -> R) -> Option<R> {
-        if self.0.is_null() {
-            return None;
-        }
-        // SAFETY: as `with`.
-        Some(f(unsafe { &(*self.0).state }))
+        self.with_bundle(|b| f(&b.state))
     }
 }
 
@@ -136,7 +168,7 @@ pub(super) unsafe extern "system" fn wndproc(
     }
 
     // SAFETY: `bundle` is the pointer parked in `hwnd`.
-    match unsafe { dispatch(hwnd, msg, wparam, lparam, BundlePtr::get(hwnd)) } {
+    match unsafe { dispatch(hwnd, msg, wparam, lparam) } {
         Ok(result) => result,
         // A handler error is logged, then given the default handling.
         Err(e) => {
@@ -154,24 +186,28 @@ pub(super) unsafe extern "system" fn wndproc(
 
 /// Decodes one message, asks the app what it means, and executes the effect.
 ///
-/// SAFETY: `bundle` must be the pointer parked in `hwnd`.
+/// Every access to the bundle in here is a fresh `bundle(hwnd)` at the
+/// point of use - so a pump earlier in the same arm can never leave a
+/// stale pointer in a local ([PAIN] #32).
 unsafe fn dispatch(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    bundle: BundlePtr,
 ) -> windows::core::Result<LRESULT> {
     match msg {
         WM_PAINT => {
             // An owned snapshot: the borrow ends here, and nothing below
             // holds a reference into the state.
-            let frame = bundle.read(paint::frame);
+            let frame = bundle(hwnd).read(paint::frame);
             if let Some(frame) = frame {
-                // SAFETY: `bundle` is parked and non-null (a Frame came out).
-                let b = unsafe { &mut *bundle.0 };
-                paint::layout(&mut b.renderer, hwnd, &frame)?;
-                paint::draw(&mut b.renderer, hwnd, &frame)?;
+                // Nothing here pumps: one fetch, one straight run.
+                // (Checked door: a null slot is `None`, never a deref.)
+                let drawn = bundle(hwnd).with_bundle(|b| -> windows::core::Result<()> {
+                    paint::layout(&mut b.renderer, hwnd, &frame)?;
+                    paint::draw(&mut b.renderer, hwnd, &frame)
+                });
+                drawn.unwrap_or(Ok(()))?;
             } else {
                 // No bundle yet. The region is still validated, or WM_PAINT
                 // repeats forever ([PAIN] #12).
@@ -185,13 +221,11 @@ unsafe fn dispatch(
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            let effect = bundle.with(|s| app::handle_resize(s, width, height));
-            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+            let effect = bundle(hwnd).with(|s| app::handle_resize(s, width, height));
+            act(hwnd, effect.unwrap_or(Effect::Nothing));
             // The render target resizes in pixels; the app reasons in DIPs.
             if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
-                // SAFETY: `bundle` is parked (the handler above just ran).
-                let b = unsafe { &mut *bundle.0 };
-                b.renderer.resize(px)?;
+                bundle(hwnd).with_bundle(|b| b.renderer.resize(px)).unwrap_or(Ok(()))?;
             }
             Ok(LRESULT(0))
         }
@@ -213,9 +247,9 @@ unsafe fn dispatch(
                 return Ok(LRESULT(0));
             };
             let path = std::path::PathBuf::from(text.trim_end_matches('\0'));
-            if may_discard(hwnd, bundle, app::Pending::Open) {
-                match open_path(bundle, path) {
-                    Ok(effect) => act(hwnd, bundle, effect),
+            if may_discard(hwnd, app::Pending::Open) {
+                match open_path(hwnd, path) {
+                    Ok(effect) => act(hwnd, effect),
                     Err(e) => eprintln!("open handoff: {e}"),
                 }
             }
@@ -231,11 +265,10 @@ unsafe fn dispatch(
         // ignoring it leaves the window the wrong size for its content.
         WM_DPICHANGED => {
             let dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            let effect = bundle.with(|s| app::handle_dpi_changed(s, dpi));
-            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+            let effect = bundle(hwnd).with(|s| app::handle_dpi_changed(s, dpi));
+            act(hwnd, effect.unwrap_or(Effect::Nothing));
             // The target is rebuilt on the next paint, at the new DPI.
-            // SAFETY: `bundle` is parked (the handler above just ran).
-            unsafe { &mut *bundle.0 }.renderer.dpi_changed();
+            bundle(hwnd).with_bundle(|b| b.renderer.dpi_changed());
             // The suggested RECT. A null lParam is not a RECT: a message
             // posted from outside the process (a test harness, say) cannot
             // pass a pointer that is valid here, so this is ignored rather
@@ -265,8 +298,8 @@ unsafe fn dispatch(
             // (negative across monitors); WM_SIZE's are not.
             let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let effect = bundle.with(|s| app::handle_click(s, x, y));
-            act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+            let effect = bundle(hwnd).with(|s| app::handle_click(s, x, y));
+            act(hwnd, effect.unwrap_or(Effect::Nothing));
             Ok(LRESULT(0))
         }
 
@@ -286,18 +319,18 @@ unsafe fn dispatch(
             let means_palette = matches!(setting.as_deref(), Some("ImmersiveColorSet" | "Accessibility" | "HighContrast"));
             if means_palette {
                 let choice = theme::read();
-                let effect = bundle.with(|s| app::handle_settings_changed(s, choice));
+                let effect = bundle(hwnd).with(|s| app::handle_settings_changed(s, choice));
                 if let Some(effect) = effect {
                     // The chrome follows the PALETTE, and the palette is
                     // the app's: the policy lives in
                     // app::wants_dark_chrome, the mechanism here. Read the
                     // resolved palette back out of the state, never the
                     // raw probe - the floor reports, the app decides.
-                    let dark = bundle.read(|s| app::wants_dark_chrome(s.theme));
+                    let dark = bundle(hwnd).read(|s| app::wants_dark_chrome(s.theme));
                     if dark == Some(true) {
                         theme::set_dark_mode(hwnd, true);
                     }
-                    act(hwnd, bundle, effect);
+                    act(hwnd, effect);
                 }
             }
             // Must always reach the default procedure: every window in the
@@ -316,25 +349,25 @@ unsafe fn dispatch(
                 Some(Command::Exit) => {
                     // Same path as the X button and Alt+F4 (WM_CLOSE);
                     // the menu just gets there by name.
-                    close(hwnd, bundle)?;
+                    close(hwnd)?;
                 }
                 Some(Command::Open) => {
-                    if may_discard(hwnd, bundle, app::Pending::Open) {
-                        act(hwnd, bundle, open_file(hwnd, bundle)?);
+                    if may_discard(hwnd, app::Pending::Open) {
+                        act(hwnd, open_file(hwnd)?);
                     }
                 }
-                Some(Command::Save) => act(hwnd, bundle, save_file(hwnd, bundle)?),
+                Some(Command::Save) => act(hwnd, save_file(hwnd)?),
                 Some(Command::Fetch) => {
                     // The app owns the one-at-a-time rule (handle_fetch).
-                    let effect = bundle.with(|s| app::handle_command(s, Command::Fetch));
-                    act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+                    let effect = bundle(hwnd).with(|s| app::handle_command(s, Command::Fetch));
+                    act(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
                 Some(Command::New) => {
                     // NOT a match guard: a false guard falls through to the
                     // next arm, which would run New anyway. [PAIN] #28.
-                    if may_discard(hwnd, bundle, app::Pending::New) {
-                        let effect = bundle.with(|s| app::handle_command(s, Command::New));
-                        act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+                    if may_discard(hwnd, app::Pending::New) {
+                        let effect = bundle(hwnd).with(|s| app::handle_command(s, Command::New));
+                        act(hwnd, effect.unwrap_or(Effect::Nothing));
                     }
                 }
                 // A pure app command (About, and whatever comes next):
@@ -342,8 +375,8 @@ unsafe fn dispatch(
                 // whole meaning IS platform work are intercepted by name
                 // above, so a new pure command needs no floor edit at all.
                 Some(command) => {
-                    let effect = bundle.with(|s| app::handle_command(s, command));
-                    act(hwnd, bundle, effect.unwrap_or(Effect::Nothing));
+                    let effect = bundle(hwnd).with(|s| app::handle_command(s, command));
+                    act(hwnd, effect.unwrap_or(Effect::Nothing));
                 }
                 None => {
                     // Not ours: an id from some other source.
@@ -362,7 +395,7 @@ unsafe fn dispatch(
             // result in lParam; taken exactly once, here.
             if let Some(result) = unsafe { bridge::take(lparam) } {
                 let url = app::EXAMPLE_URL.to_owned();
-                let effect = bundle.with(|s| match result {
+                let effect = bundle(hwnd).with(|s| match result {
                     Ok(body) => app::handle_fetch_done(s, body),
                     Err(e) => app::handle_fetch_failed(
                         s,
@@ -370,7 +403,7 @@ unsafe fn dispatch(
                     ),
                 });
                 if let Some(effect) = effect {
-                    act(hwnd, bundle, effect);
+                    act(hwnd, effect);
                 }
             }
             Ok(LRESULT(0))
@@ -380,7 +413,7 @@ unsafe fn dispatch(
         // The X button or Alt+F4. The app decides whether a dirty document
         // stands in the way (same path as File > Exit).
         WM_CLOSE => {
-            close(hwnd, bundle)?;
+            close(hwnd)?;
             Ok(LRESULT(0))
         }
 
@@ -394,13 +427,9 @@ unsafe fn dispatch(
         // The last message. Messages can arrive after WM_DESTROY, so the
         // bundle is freed here.
         WM_NCDESTROY => {
-            if !bundle.is_null() {
-                // SAFETY: from Box::into_raw in `run`; freed once, because the
-                // slot is cleared below; not aliased, because nothing borrows it.
-                drop(unsafe { Box::from_raw(bundle.0) });
-                // A late message now finds null, not freed memory.
-                BundlePtr::unpark(hwnd);
-            }
+            bundle(hwnd).free();
+            // A late message now finds null, not freed memory.
+            BundlePtr::unpark(hwnd);
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
@@ -448,18 +477,22 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
 /// is owned data), and the app refuses the second request because the
 /// verdict put the intent on record (`pending`) BEFORE the box appeared.
 /// Two boxes answered for one document is the bug this prevents.
-fn may_discard(hwnd: HWND, bundle: BundlePtr, intent: app::Pending) -> bool {
-    let verdict = bundle.with(|s| app::discard_verdict(s, intent)).unwrap_or(app::Verdict::Refused);
+fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
+    let verdict = bundle(hwnd).with(|s| app::discard_verdict(s, intent)).unwrap_or(app::Verdict::Refused);
     match verdict {
         app::Verdict::Proceed => true,
         app::Verdict::Refused => false,
         app::Verdict::Ask(question) => {
+            // PUMPS. The window may be gone when this returns; every
+            // access below is a fresh fetch, never a copy from above.
             let consent = match message::ask(hwnd, &question) {
                 message::Answer::Yes => app::Consent::SaveAndProceed,
                 message::Answer::No => app::Consent::DiscardAndProceed,
                 message::Answer::Cancel => app::Consent::Cancel,
             };
-            let outcome = bundle.with(|s| app::handle_consent(s, consent));
+            // If the window died under the box, `with` is None -> not
+            // Proceed -> the caller does nothing to a freed window.
+            let outcome = bundle(hwnd).with(|s| app::handle_consent(s, consent));
             match outcome {
                 Some(app::ConsentOutcome::Proceed) if matches!(consent, app::Consent::SaveAndProceed) => {
                     // Yes = save first. save_file is the same path as
@@ -468,7 +501,7 @@ fn may_discard(hwnd: HWND, bundle: BundlePtr, intent: app::Pending) -> bool {
                     // nothing was saved - so the whole request is off, the
                     // way Windows' own apps behave. The document is still
                     // dirty and still here.
-                    matches!(save_file(hwnd, bundle), Ok(Effect::Repaint))
+                    matches!(save_file(hwnd), Ok(Effect::Repaint))
                 }
                 Some(app::ConsentOutcome::Proceed) => true,
                 _ => false,
@@ -479,30 +512,30 @@ fn may_discard(hwnd: HWND, bundle: BundlePtr, intent: app::Pending) -> bool {
 
 /// Close the window (X, Alt+F4, File > Exit), asking first if the app
 /// wants to.
-fn close(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<()> {
-    if may_discard(hwnd, bundle, app::Pending::Close) {
+fn close(hwnd: HWND) -> windows::core::Result<()> {
+    if may_discard(hwnd, app::Pending::Close) {
         // SAFETY: plain Win32 call.
         unsafe { DestroyWindow(hwnd)? };
     }
     Ok(())
 }
 
-fn open_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
+fn open_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // Owned copy; the borrow ends here.
-    let current = bundle.read(|s| s.doc.path.clone()).flatten();
+    let current = bundle(hwnd).read(|s| s.doc.path.clone()).flatten();
+    // PUMPS. Fresh fetches afterwards.
     let Some(path) = dialog::choose(hwnd, Which::Open, current.as_deref()) else {
         return Ok(Effect::Nothing); // cancelled, or failed (already logged)
     };
-    open_path(bundle, path)
+    open_path(hwnd, path)
 }
 
 /// The launch path (win/mod.rs): read it and load it, reporting a failure
 /// the normal way. The document is empty at launch, so no discard
 /// question. `pub(super)` for mod.rs, which owns the window's creation.
 pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
-    let bundle = BundlePtr::get(hwnd);
-    match open_path(bundle, path) {
-        Ok(effect) => act(hwnd, bundle, effect),
+    match open_path(hwnd, path) {
+        Ok(effect) => act(hwnd, effect),
         Err(e) => eprintln!("launch open: {e}"),
     }
 }
@@ -510,7 +543,7 @@ pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
 /// Opens a specific file: the dialog path above, a launch argument, or a
 /// handoff from a second instance. Reads it (the floor), hands the app
 /// owned data. Same error wording as every other open.
-fn open_path(bundle: BundlePtr, path: std::path::PathBuf) -> windows::core::Result<Effect> {
+fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effect> {
     // The floor classifies; the app words it.
     let file = match file::read(&path) {
         Ok(file) => file,
@@ -519,24 +552,27 @@ fn open_path(bundle: BundlePtr, path: std::path::PathBuf) -> windows::core::Resu
         }
     };
     // The text goes to the app; how it was laid out stays with the floor.
+    // One fetch, one closure, no pump in between.
     let file::Text { text, layout } = file;
-    // SAFETY: `bundle` is parked; the borrow below ends before this.
-    unsafe { &mut *bundle.0 }.file_layout = layout;
-    let effect = bundle.with(|s| app::handle_load(s, text, path));
+    let effect = bundle(hwnd).with_bundle(|b| {
+        b.file_layout = layout;
+        app::handle_load(&mut b.state, text, path)
+    });
     Ok(effect.unwrap_or(Effect::Nothing))
 }
 
 /// File > Save: ask for a name if the document has none, write it, tell
 /// the app. Same borrow discipline as `open_file`.
-fn save_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
+fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // Owned copy; the borrow ends here.
-    let (current, text) = bundle
-        .read(|s| (s.doc.path.clone(), s.doc.text.clone()))
+    let (current, text, layout) = bundle(hwnd)
+        .with_bundle(|b| (b.state.doc.path.clone(), b.state.doc.text.clone(), b.file_layout))
         .unwrap_or_default();
     let path = match current {
         Some(path) => path,
         None => {
             // Unnamed: this is "Save As" by another name.
+            // PUMPS. Nothing below uses a pointer from above.
             let Some(path) = dialog::choose(hwnd, Which::Save, None) else {
                 return Ok(Effect::Nothing);
             };
@@ -545,20 +581,20 @@ fn save_file(hwnd: HWND, bundle: BundlePtr) -> windows::core::Result<Effect> {
     };
     // The floor classifies; the app words it. The layout is the one
     // remembered from the read, if this is the file that was read.
-    let layout = unsafe { &*bundle.0 }.file_layout;
     let doc = file::Text { text, layout };
     if let Err(kind) = file::write(&path, &doc) {
         return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed { path, kind })));
     }
     // Remember the path too, so the next Save does not ask again.
-    let effect = bundle.with(|s| {
+    let effect = bundle(hwnd).with(|s| {
         s.doc.path = Some(path);
         app::handle_save_done(s)
     });
     Ok(effect.unwrap_or(Effect::Nothing))
 }
 
-/// A size with no zero dimension (a minimized window has nothing to resize).
+/// A size that is not zero in either dimension (minimised gives 0x0,
+/// and D2D will not resize to that).
 fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
     (size.width > 0 && size.height > 0).then_some(size)
 }
@@ -567,15 +603,15 @@ fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
 /// the state. Every dispatch arm goes through here, so the title (the
 /// document, dirty, busy - what the taskbar and Alt+Tab show) can never
 /// go stale after a handler, whatever changed it.
-fn act(hwnd: HWND, bundle: BundlePtr, effect: Effect) {
+fn act(hwnd: HWND, effect: Effect) {
     execute(hwnd, effect);
-    refresh_title(hwnd, bundle);
+    refresh_title(hwnd);
 }
 
 /// The window title is a pure function of the state (`app::title_text`);
 /// this copies it out and sets it. Owned data; no borrow across the call.
-fn refresh_title(hwnd: HWND, bundle: BundlePtr) {
-    let title = bundle.read(app::title_text);
+fn refresh_title(hwnd: HWND) {
+    let title = bundle(hwnd).read(app::title_text);
     if let Some(title) = title {
         // SAFETY: plain Win32 call; the HSTRING lives for the call.
         let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
