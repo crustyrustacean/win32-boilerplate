@@ -105,7 +105,7 @@ pub fn handoff(path: Option<&std::path::Path>) -> bool {
     let mut bytes: Vec<u8> = path.to_string_lossy().as_bytes().to_vec();
     bytes.push(0);
     let data = COPYDATASTRUCT {
-        dwData: 0, // our one and only message type
+        dwData: 1, // COPYDATA_OPEN_PATH in airlock.rs - the receiver checks it
         cbData: bytes.len() as u32,
         lpData: bytes.as_ptr() as *mut _,
     };

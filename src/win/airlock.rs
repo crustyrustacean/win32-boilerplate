@@ -237,16 +237,16 @@ unsafe fn dispatch(
         // for the duration of the call. It is a discard if the document
         // is dirty, so it goes through the same question as File > Open.
         WM_COPYDATA => {
-            // SAFETY: for WM_COPYDATA lParam points at a COPYDATASTRUCT
-            // valid for this call; the payload's pointer is inside it.
-            let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
-            let bytes = unsafe {
-                std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)
+            // [PAIN] #34: WM_COPYDATA can be sent by ANY process on the
+            // desktop, and every field arrives untrusted. The struct
+            // pointer itself, the payload pointer, the length, and the
+            // type tag are all the sender's word. Windows marshals the
+            // payload for this call - so, for once, the pointer in lParam
+            // IS valid - but "valid" means "readable", not "sane":
+            // from_raw_parts on a null pointer is UB even at length 0.
+            let Some(path) = copydata_path(lparam) else {
+                return Ok(LRESULT(0)); // not ours, malformed, or hostile: ignored
             };
-            let Ok(text) = std::str::from_utf8(bytes) else {
-                return Ok(LRESULT(0));
-            };
-            let path = std::path::PathBuf::from(text.trim_end_matches('\0'));
             if may_discard(hwnd, app::Pending::Open) {
                 match open_path(hwnd, path) {
                     Ok(effect) => act(hwnd, effect),
@@ -593,6 +593,57 @@ fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     Ok(effect.unwrap_or(Effect::Nothing))
 }
 
+/// The `dwData` tag of the one WM_COPYDATA message this app sends: a
+/// UTF-8, NUL-terminated path to open. Anything else is not ours.
+const COPYDATA_OPEN_PATH: usize = 1;
+
+/// The most a handed-off path may weigh. Longer than this is not a path
+/// anybody typed; the sender is hostile or broken.
+const COPYDATA_MAX: usize = 32 * 1024;
+
+/// Decodes a WM_COPYDATA lParam into the path it carries, or None if it
+/// is not our message, is malformed, or is hostile. Every pointer and
+/// length is checked before use.
+///
+/// SAFETY contract, in order: `lparam` non-null; the struct readable;
+/// `dwData` our tag; `cbData` within the cap AND nonzero; `lpData`
+/// non-null; then - and only then - the slice. The struct and payload are
+/// valid for the duration of the message, which is the duration of this
+/// call, and no longer.
+///
+/// The bytes half is `decode_copydata`, pure and tested; this wrapper
+/// only reads the struct the OS vouches for.
+fn copydata_path(lparam: LPARAM) -> Option<std::path::PathBuf> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: non-null, and for WM_COPYDATA Windows guarantees a
+    // COPYDATASTRUCT at lParam for the duration of the call.
+    let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+    if data.dwData != COPYDATA_OPEN_PATH || data.cbData == 0 || data.cbData as usize > COPYDATA_MAX {
+        return None;
+    }
+    if data.lpData.is_null() {
+        return None;
+    }
+    // SAFETY: `lpData` non-null and `cbData` bytes readable - both
+    // checked above, and Windows marshals exactly `cbData` bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+    decode_copydata(bytes)
+}
+
+/// The bytes of a WM_COPYDATA payload -> the path, or None. Pure.
+fn decode_copydata(bytes: &[u8]) -> Option<std::path::PathBuf> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.trim_end_matches('\0');
+    // A path with an embedded NUL is not a path (and would be silently
+    // truncated by the Win32 call that opens it).
+    if text.is_empty() || text.contains('\0') {
+        return None;
+    }
+    Some(std::path::PathBuf::from(text))
+}
+
 /// A size that is not zero in either dimension (minimised gives 0x0,
 /// and D2D will not resize to that).
 fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
@@ -642,5 +693,46 @@ fn execute(hwnd: HWND, effect: Effect) {
             bridge::spawn(hwnd, Box::new(move || http::get(&url)));
         }
         Effect::Nothing => {}
+    }
+}
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The WM_COPYDATA decoder: untrusted bytes in, a path or nothing out.
+    // The pointer checks live in `copydata_path` and cannot be tested
+    // without a sender; these pin the policy that comes after them.
+
+    #[test]
+    fn a_terminated_utf8_path_decodes() {
+        let p = decode_copydata(b"C:\\notes\\a.txt\0").unwrap();
+        assert_eq!(p, std::path::PathBuf::from(r"C:\notes\a.txt"));
+    }
+
+    #[test]
+    fn an_unterminated_path_decodes_too() {
+        // cbData is authoritative; a sender that omits the NUL is fine.
+        assert_eq!(decode_copydata(b"C:\\a.txt").unwrap(), std::path::PathBuf::from(r"C:\a.txt"));
+    }
+
+    #[test]
+    fn empty_or_only_a_nul_is_nothing() {
+        assert!(decode_copydata(b"").is_none());
+        assert!(decode_copydata(b"\0").is_none());
+    }
+
+    #[test]
+    fn an_embedded_nul_is_not_a_path() {
+        // Win32 would open "C:\\a" and never see the rest.
+        assert!(decode_copydata(b"C:\\a.txt\0C:\\b.txt\0").is_none());
+    }
+
+    #[test]
+    fn not_utf8_is_nothing() {
+        assert!(decode_copydata(&[0xFF, 0xFE, b'a', 0]).is_none());
+        assert!(decode_copydata(b"\xE9\x75").is_none());
     }
 }
