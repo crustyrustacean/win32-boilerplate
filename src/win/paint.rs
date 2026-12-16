@@ -23,7 +23,7 @@ pub(super) use d2d::{frame, Frame};
 /// Lays out the frame. The layout is retained by the renderer — it is the
 /// upgrade surface for caret and selection queries (see [`super::d2d`]).
 pub(super) fn layout(r: &mut D2dRenderer, hwnd: HWND, frame: &Frame) -> Result<()> {
-    let (dpi_x, dpi_y) = r.dpi();
+    let (dpi_x, dpi_y) = r.dpi(hwnd);
     let Some((w, h)) = client_dip(hwnd, dpi_x, dpi_y)? else {
         return Ok(()); // minimized
     };

@@ -39,6 +39,7 @@
 // target's DPI, and everything downstream is DIPs.
 
 use windows::core::{Result, w};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
@@ -175,8 +176,17 @@ impl D2dRenderer {
         })
     }
 
-    /// DIPs per inch: the target's if one exists, else the system default.
-    pub(super) fn dpi(&self) -> (f32, f32) {
+    /// DIPs per inch. With a target, the target's. Without one - which
+    /// is the case on the FIRST frame, because `layout` runs before `draw`
+    /// creates the target - the WINDOW's, from `GetDpiForWindow`.
+    ///
+    /// [PAIN] #39: this used to return (96, 96) when there was no target,
+    /// i.e. "the system default" - which on a scaled monitor is wrong by
+    /// the scale factor. The first frame laid out at 96 DPI and drew at
+    /// 120, so text was wrong-sized for one paint and snapped on the
+    /// next. Invisible in a screenshot taken after the second paint; very
+    /// visible as a flicker on a 150% or 200% display.
+    pub(super) fn dpi(&self, hwnd: HWND) -> (f32, f32) {
         match &self.target {
             Some(t) => {
                 let (mut x, mut y) = (0.0f32, 0.0f32);
@@ -184,7 +194,14 @@ impl D2dRenderer {
                 unsafe { t.rt.GetDpi(&mut x, &mut y) };
                 (x, y)
             }
-            None => (96.0, 96.0),
+            None => {
+                // SAFETY: plain Win32 call. Returns 0 for a null or
+                // invalid hwnd - NOT 96 - and 0 would be a division by
+                // zero downstream, so 0 falls back to 96.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let dpi = if dpi == 0 { 96 } else { dpi };
+                (dpi as f32, dpi as f32)
+            }
         }
     }
 
@@ -312,7 +329,7 @@ impl D2dRenderer {
 
         // The client size in DIPs: everything below is in DIPs, and the
         // body and the status strip meet at this line.
-        let scale = 96.0 / self.dpi().0;
+        let scale = 96.0 / self.dpi(hwnd).0;
         let frame_height = pixels.height as f32 * scale;
         let frame_width = pixels.width as f32 * scale;
 
@@ -501,7 +518,9 @@ mod tests {
         let r = D2dRenderer::new().expect("D2D and DWrite factories");
         assert!(r.target.is_none());
         assert!(r.layout.is_none());
-        assert_eq!(r.dpi(), (96.0, 96.0)); // no target: the system default
+        // No target and no window: GetDpiForWindow(null) returns 0, which
+        // must fall back to 96 rather than become a division by zero.
+        assert_eq!(r.dpi(HWND(std::ptr::null_mut())), (96.0, 96.0));
     }
 
     #[test]
