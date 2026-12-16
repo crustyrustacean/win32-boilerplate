@@ -88,10 +88,11 @@ pub(super) struct WindowBundle {
 /// the null check cannot be forgotten ([PAIN] #33 - a SAFETY comment
 /// asserting "is parked" was, four times, all that stood between a
 /// message arriving early and undefined behaviour).
-struct BundlePtr(*mut WindowBundle);
+pub(super) struct BundlePtr(*mut WindowBundle);
 
 /// The bundle parked in `hwnd`, freshly read. The ONLY way to get one.
-fn bundle(hwnd: HWND) -> BundlePtr {
+/// `pub(super)`: win/mod.rs records the DPI after creating the window.
+pub(super) fn bundle(hwnd: HWND) -> BundlePtr {
     BundlePtr::get(hwnd)
 }
 
@@ -114,7 +115,7 @@ impl BundlePtr {
 
     /// Runs `f` with the whole bundle if it is parked. The one checked
     /// door to the raw pointer; `R` must not borrow from the bundle.
-    fn with_bundle<R>(&self, f: impl FnOnce(&mut WindowBundle) -> R) -> Option<R> {
+    pub(super) fn with_bundle<R>(&self, f: impl FnOnce(&mut WindowBundle) -> R) -> Option<R> {
         if self.0.is_null() {
             return None;
         }
@@ -125,7 +126,7 @@ impl BundlePtr {
     }
 
     /// Runs `f` with the state if it is parked. `R` must not borrow from it.
-    fn with<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
         self.with_bundle(|b| f(&mut b.state))
     }
 

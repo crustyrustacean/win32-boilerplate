@@ -41,7 +41,7 @@
 // ---------------------------------------------------------------------------
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -50,16 +50,39 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Whether this process is the one that runs the window.
 pub enum Claim {
-    /// No other instance: run the window. The mutex handle is held for
-    /// the life of the process; dropping it would let a third launch in.
-    First(#[allow(dead_code)] HANDLE),
+    /// No other instance: run the window. Keep this value alive for the
+    /// life of the process - its Drop closes the mutex handle, and a
+    /// closed handle would let a third launch in.
+    First(MutexGuard),
     /// Another instance is running. Do not make a window; hand off and exit.
     Second,
 }
 
-/// The name of the mutex and the window class: one app, one of each.
-const CLASS: PCWSTR = w!("RustWin32Boilerplate");
+/// The name of the window class and of the mutex: one app, one of each.
+/// `pub(super)`: win/mod.rs registers the class under the same name the
+/// handoff searches for - [PAIN] #44: the two used to be spelled in two
+/// files, and a rename of one would have silently broken the handoff.
+pub(super) const CLASS: PCWSTR = w!("RustWin32Boilerplate");
 const MUTEX: PCWSTR = w!("Local\\RustWin32Boilerplate.SingleInstance");
+
+/// An owned mutex handle. Closes on drop.
+///
+/// [PAIN] #44: `Claim::First` carried a bare HANDLE with
+/// `#[allow(dead_code)]` on it - so "held for the life of the process"
+/// was true only because nothing ever dropped it on purpose. The guard
+/// makes it a property of the type.
+pub struct MutexGuard(#[allow(dead_code)] HANDLE);
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        // A null handle (the "could not even ask" fallback) is not
+        // ours to close.
+        if !self.0.is_invalid() {
+            // SAFETY: the handle came from CreateMutexW in `claim`; closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
 
 /// Call before anything else in `run()`.
 pub fn claim() -> Claim {
@@ -72,15 +95,20 @@ pub fn claim() -> Claim {
             // carries it.)
             // SAFETY: plain Win32 call; reads the thread's last error.
             if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
+                // The mutex existed: this handle is ours to close, and
+                // nothing else will. (It used to leak one handle per
+                // second launch.)
+                // SAFETY: plain Win32 call; the handle is valid and ours.
+                let _ = unsafe { CloseHandle(handle) };
                 Claim::Second
             } else {
-                Claim::First(handle)
+                Claim::First(MutexGuard(handle))
             }
         }
         Err(_) => {
             // Cannot even ask: the honest choice is to run as the first
             // rather than refuse to start.
-            Claim::First(HANDLE::default())
+            Claim::First(MutexGuard(HANDLE::default()))
         }
     }
 }

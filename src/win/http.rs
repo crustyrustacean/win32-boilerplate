@@ -31,6 +31,7 @@
 
 use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Networking::WinHttp::{
+    WinHttpSetTimeouts,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_STATUS_CODE,
@@ -49,6 +50,10 @@ impl Drop for AutoHttp {
         let _ = unsafe { WinHttpCloseHandle(self.0) };
     }
 }
+
+/// The most this fetch will read, in bytes. A document in a window, not
+/// a download manager.
+const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// Why a GET failed, in the words the user reads. NOT a
 /// `windows::core::Error`: whose `Display` appends the HRESULT -
@@ -70,6 +75,8 @@ pub(super) enum HttpError {
     BadStatus,
     /// 2xx, but the body is not UTF-8 text.
     NotUtf8,
+    /// The body went past the cap.
+    TooLarge(usize),
 }
 
 impl std::fmt::Display for HttpError {
@@ -86,6 +93,9 @@ impl std::fmt::Display for HttpError {
             HttpError::Status(s) => write!(f, "HTTP {s}"),
             HttpError::BadStatus => write!(f, "the server's status line was unreadable"),
             HttpError::NotUtf8 => write!(f, "the body is not UTF-8 text"),
+            HttpError::TooLarge(cap) => {
+                write!(f, "the body is larger than {} MB", cap / (1024 * 1024))
+            }
         }
     }
 }
@@ -195,6 +205,12 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
             WinHttpOpen(w!("win32-boilerplate"), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, None, None, 0),
             "open",
         )?;
+        // [PAIN] #45: WinHTTP's defaults are long - a minute to resolve,
+        // and a receive timeout of "never" in practice for a server that
+        // accepts the connection and then says nothing. The worker would
+        // sit forever and the status bar would say "fetching..." forever.
+        // Ten seconds per phase is generous for a user-facing fetch.
+        WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 10_000).map_err(os_error)?;
         let connect = checked(
             WinHttpConnect(session.0, PCWSTR::from_raw(host.as_ptr()), parts.port, 0),
             "connect",
@@ -239,13 +255,19 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
             .parse()
             .map_err(|_| HttpError::BadStatus)?;
 
-        // [PAIN] #24: read until nothing is left.
+        // [PAIN] #24: read until nothing is left. [PAIN] #45: and stop
+        // at a cap - this fetch's whole purpose is to show text in a
+        // window, and an unbounded read of a hostile or mistaken URL is
+        // an unbounded allocation on the worker.
         let mut body = Vec::new();
         loop {
             let mut available = 0u32;
             WinHttpQueryDataAvailable(request.0, &mut available).map_err(os_error)?;
             if available == 0 {
                 break;
+            }
+            if body.len() + available as usize > MAX_BODY {
+                return Err(HttpError::TooLarge(MAX_BODY));
             }
             let start = body.len();
             body.resize(start + available as usize, 0);
@@ -325,6 +347,7 @@ mod error_tests {
             HttpError::Status(404),
             HttpError::BadStatus,
             HttpError::NotUtf8,
+            HttpError::TooLarge(8 * 1024 * 1024),
         ];
         for e in all {
             let text = e.to_string();
@@ -338,6 +361,7 @@ mod error_tests {
         assert_eq!(HttpError::Status(404).to_string(), "HTTP 404");
         assert_eq!(HttpError::NotUtf8.to_string(), "the body is not UTF-8 text");
         assert!(HttpError::BadUrl("nope".into()).to_string().contains("nope"));
+        assert_eq!(HttpError::TooLarge(8 * 1024 * 1024).to_string(), "the body is larger than 8 MB");
     }
 
     #[test]

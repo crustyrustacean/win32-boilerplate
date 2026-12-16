@@ -32,7 +32,7 @@ mod message;
 mod paint;
 mod theme;
 
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, Result};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -41,14 +41,14 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW, ShowWindow,
-    GetWindowLongPtrW, TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
     WNDCLASSEXW, WNDCLASS_STYLES,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use crate::app::{self, AppState};
-use airlock::WindowBundle;
+use airlock::{WindowBundle, bundle};
 use d2d::D2dRenderer;
 use menu::Menu;
 
@@ -77,13 +77,26 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
     // without ever making a window. The mutex is held by the `first`
     // binding for the life of this function - i.e. of the process.
     let first = match instance::claim() {
-        instance::Claim::First(handle) => Some(handle),
+        instance::Claim::First(guard) => Some(guard),
         instance::Claim::Second => {
-            instance::handoff(launch.as_deref());
-            return Ok(());
+            // The handoff finds the first instance's window by class. If
+            // it cannot - the first instance is mid-startup and has no
+            // window yet, or is mid-shutdown and just lost it - the only
+            // sane answer is to BE the app: fall through and make a
+            // window. (The mutex is the other instance's; it will let go
+            // when it exits, and until then this is a second window, which
+            // beats silently exiting with the user's file unopened.)
+            // [PAIN] #44: handoff returns a bool for exactly this, and
+            // the result used to be discarded.
+            if instance::handoff(launch.as_deref()) {
+                return Ok(());
+            }
+            eprintln!("single instance: no window to hand off to; running as the app");
+            None
         }
     };
-    let _ = &first;
+    // Held, not dropped, until `run` returns - i.e. for the process's life.
+    let _ = first;
 
     // Per-monitor DPI awareness, BEFORE any window exists. [PAIN] #29:
     // without this the process is DPI-unaware - Windows bitmap-stretches
@@ -115,10 +128,15 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
     let hwnd;
     let accel;
     // SAFETY: plain Win32 calls with checked arguments.
+    // SAFETY: window creation. Every call in this block is a plain Win32
+    // call on handles this block itself obtained (the module, the class,
+    // the window); the one raw pointer, `boxed`, is tracked explicitly
+    // and freed below if the window never takes it.
     unsafe {
         // [PAIN] #8: GetModuleHandleW(None) is "my own exe".
         let hinstance = GetModuleHandleW(None)?;
-        let class_name = w!("RustWin32Boilerplate");
+        // The same name instance.rs searches for: one const, one spelling.
+        let class_name = instance::CLASS;
 
         // A window class is the template windows are created from. Register
         // once per process.
@@ -136,15 +154,31 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
             lpszClassName: class_name,
             ..Default::default()
         };
-        RegisterClassExW(&wcex);
+        // A zero atom is failure (the class name is taken, or memory).
+        // Unchecked, CreateWindowExW would then fail with a less useful
+        // error - or, worse, succeed against somebody else's class.
+        // SAFETY: plain Win32 call; `wcex` is fully initialized.
+        if RegisterClassExW(&wcex) == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
 
         // Box the bundle — state plus its renderer — and pass the raw
         // pointer. It comes back in WM_NCCREATE, which parks it.
         // The pump needs only the table handle; it is a copy, and the
         // bundle keeps the owner alive for as long as the window.
         accel = menu.accel();
-        let bundle = Box::new(WindowBundle { state, renderer, menu, file_layout: Default::default() });
-        hwnd = CreateWindowExW(
+        let boxed = Box::into_raw(Box::new(WindowBundle {
+            state,
+            renderer,
+            menu,
+            file_layout: Default::default(),
+        }));
+        // From here the raw pointer is the window's: WM_NCCREATE parks it
+        // and WM_NCDESTROY frees it. If creation fails BEFORE WM_NCCREATE,
+        // nobody has taken it - so this is the one place that must take it
+        // back, or the bundle (and everything in it) leaks on every failed
+        // launch. [PAIN] #44.
+        let created = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class_name,
             &HSTRING::from(title),
@@ -156,8 +190,21 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
             None,
             None,
             Some(hinstance.into()),
-            Some(Box::into_raw(bundle).cast()),
-        )?;
+            Some(boxed.cast()),
+        );
+        // Resolve into the outer binding: the pump below uses `hwnd` as
+        // an HWND, not a Result.
+        hwnd = match created {
+            Ok(hwnd) => hwnd,
+            Err(e) => {
+                // SAFETY: the pointer from Box::into_raw just above; no
+                // message has seen it (creation failed before WM_NCCREATE
+                // delivered it - the OS returns the lpParam untouched), so
+                // this is the only owner and the only free.
+                drop(Box::from_raw(boxed));
+                return Err(e);
+            }
+        };
         // The window's DPI is known now that it exists on a monitor: record
         // it (the status bar shows it), and scale the requested size - the
         // caller asked for `width` x `height` DIPs, CreateWindowExW takes
@@ -165,9 +212,8 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
         // scaled is a small window on a scaled monitor.
         // SAFETY: `hwnd` is valid; a plain query.
         let dpi = GetDpiForWindow(hwnd);
-        (&mut *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowBundle))
-            .state
-            .dpi = dpi;
+        // Through the checked door, like every other access ([PAIN] #33).
+        bundle(hwnd).with(|s| s.dpi = dpi);
         let scale = dpi as f32 / 96.0;
         let (w, h) = ((width as f32 * scale) as i32, (height as f32 * scale) as i32);
         // SAFETY: plain Win32 call.
@@ -179,7 +225,8 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
         // The menu bar, from the app's data. The bundle owns the `Menu`
         // and was parked by WM_NCCREATE during CreateWindowExW; attach
         // through it so the owner and the attached bar stay one object.
-        (&*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowBundle)).menu.attach(hwnd)?;
+        // Through the checked door, like every other access ([PAIN] #33).
+        bundle(hwnd).with_bundle(|b| b.menu.attach(hwnd)).unwrap_or(Ok(()))?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
 
