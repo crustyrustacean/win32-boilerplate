@@ -144,6 +144,11 @@ struct Target {
     body: ID2D1SolidColorBrush,
     marker: ID2D1SolidColorBrush,
     ink: ID2D1SolidColorBrush,
+    /// The document's text. A brush of its own rather than a recolored
+    /// `ink`, so nothing between BeginDraw and EndDraw has to CREATE
+    /// anything ([PAIN] #35) - and so the document and the chrome can
+    /// differ in colour under one theme.
+    doc_ink: ID2D1SolidColorBrush,
 }
 
 impl D2dRenderer {
@@ -216,6 +221,7 @@ impl D2dRenderer {
             body: brush(neutral)?,
             marker: brush(neutral)?,
             ink: brush(neutral)?,
+            doc_ink: brush(neutral)?,
             rt,
         });
         Ok(())
@@ -309,6 +315,19 @@ impl D2dRenderer {
         let scale = 96.0 / self.dpi().0;
         let frame_height = pixels.height as f32 * scale;
         let frame_width = pixels.width as f32 * scale;
+
+        // Every fallible call happens BEFORE BeginDraw, so that the draw
+        // section below is a straight line with nothing left to fail.
+        // The status panes' widths are the one thing not known yet:
+        // GetMetrics can return an error, so it runs here, into owned
+        // data ([PAIN] #35 - it used to `?` from inside the draw).
+        let mut pane_sizes = Vec::with_capacity(self.status_layouts.len());
+        for pane in &self.status_layouts {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; pane is live.
+            unsafe { pane.GetMetrics(&mut m) }?;
+            pane_sizes.push((m.widthIncludingTrailingWhitespace, m.height));
+        }
         // Nothing from here to EndDraw may return early. ([PAIN] #12.)
         // SAFETY: target, brushes and layout are live.
         unsafe {
@@ -319,6 +338,7 @@ impl D2dRenderer {
             target.body.SetColor(&color(frame.theme.paper));
             target.marker.SetColor(&color(frame.theme.marker));
             target.ink.SetColor(&color(frame.theme.header_text));
+            target.doc_ink.SetColor(&color(frame.theme.ink));
             target.rt.BeginDraw();
             target.rt.Clear(Some(&color(frame.theme.paper)));
             target.rt.FillRectangle(
@@ -343,9 +363,10 @@ impl D2dRenderer {
 
             // The document, in the body. CLIP: without it a long document
             // paints over the header and past the window edge. The brush
-            // is `ink` recolored to the theme's ink - the document is the
-            // one thing drawn in it, so it is created here, per frame,
-            // from the theme; cheap, and keeps Target's brush set honest.
+            // is Target's own, recolored above with the rest - creating
+            // one HERE was a `?` inside the clip pair, and an early
+            // return between Push and Pop leaves D2D's clip stack
+            // unbalanced on top of skipping ValidateRect ([PAIN] #35).
             if let Some(doc_layout) = self.doc_layout.as_ref() {
                 let body = D2D_RECT_F {
                     left: 0.0,
@@ -354,11 +375,10 @@ impl D2dRenderer {
                     bottom: frame_height - STATUS_HEIGHT,
                 };
                 target.rt.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
-                let ink = target.rt.CreateSolidColorBrush(&color(frame.theme.ink), None)?;
                 target.rt.DrawTextLayout(
                     Vector2 { x: MARGIN, y: HEADER_HEIGHT + MARGIN },
                     doc_layout,
-                    &ink,
+                    &target.doc_ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
                 target.rt.PopAxisAlignedClip();
@@ -381,15 +401,12 @@ impl D2dRenderer {
                 &target.ink,
             );
             let mut x = MARGIN;
-            for pane in &self.status_layouts {
-                let mut m = DWRITE_TEXT_METRICS::default();
-                pane.GetMetrics(&mut m)?;
-                let pane_w = m.widthIncludingTrailingWhitespace;
+            for (pane, (pane_w, pane_h)) in self.status_layouts.iter().zip(&pane_sizes) {
                 if x + pane_w > frame_width - MARGIN {
                     break;
                 }
                 target.rt.DrawTextLayout(
-                    Vector2 { x, y: strip_top + (STATUS_HEIGHT - m.height) / 2.0 },
+                    Vector2 { x, y: strip_top + (STATUS_HEIGHT - pane_h) / 2.0 },
                     pane,
                     &target.ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -397,10 +414,14 @@ impl D2dRenderer {
                 x += pane_w + MARGIN;
             }
 
-            // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels, and
-            // the marker must sit where the click happened on any DPI.
+            // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels in
+            // CLIENT coordinates (origin: the client area's top-left, which
+            // is where D2D's origin is too), and the marker must sit where
+            // the click happened on any DPI. [PAIN] #36: `+ HEADER_HEIGHT`
+            // used to be added here as if the coordinates were window-
+            // relative; the marker drew 60 DIPs below every click.
             if let Some((x, y)) = frame.last_click {
-                let (x, y, r) = (x as f32 * scale, y as f32 * scale + HEADER_HEIGHT, MARKER_RADIUS);
+                let (x, y, r) = (x as f32 * scale, y as f32 * scale, MARKER_RADIUS);
                 target.rt.FillRectangle(
                     &D2D_RECT_F {
                         left: x - r,

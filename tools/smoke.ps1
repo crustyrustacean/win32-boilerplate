@@ -29,6 +29,10 @@ using System; using System.Runtime.InteropServices; using System.Text;
 public class S {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
@@ -96,6 +100,31 @@ function Shot($h, $name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
     $bmp.Save((Join-Path $PWD "$ShotDir\$name.png")); $g.Dispose(); $bmp.Dispose()
   } catch { "  (screenshot failed: $_)" }
+}
+# The client area of `h` as a bitmap, and the screen point of a client point.
+function Shot-Client($h, $name) {
+  # PrintWindow with PW_RENDERFULLCONTENT (0x2) asks the window to render
+  # itself, D2D content included, whatever is on top of it on screen - a
+  # screen capture caught the terminal that was overlapping the app once.
+  New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+  $r = New-Object S+RECT; [S]::GetClientRect($h, [ref]$r) | Out-Null
+  # the window, not the client: PrintWindow gives the whole thing
+  $w = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$w) | Out-Null
+  $bmp = New-Object System.Drawing.Bitmap ($w.R - $w.L), ($w.B - $w.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
+  [S]::PrintWindow($h, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc); $g.Dispose()
+  $bmp.Save((Join-Path $PWD "$ShotDir\$name.png"))
+  # crop to the client area: its top-left in window coordinates
+  $o = New-Object S+POINT 0, 0; [S]::ClientToScreen($h, [ref]$o) | Out-Null
+  $crop = New-Object System.Drawing.Rectangle ($o.X - $w.L), ($o.Y - $w.T), ($r.R - $r.L), ($r.B - $r.T)
+  $client = $bmp.Clone($crop, $bmp.PixelFormat); $bmp.Dispose()
+  return $client
+}
+# Is the pixel at CLIENT (x, y) within `tol` of (r, g, b)? D2D draws the
+# marker as a hard-edged square, so the centre of the click is exact.
+function Pixel-Is($bmp, $x, $y, $r, $g, $b, $tol) {
+  $c = $bmp.GetPixel($x, $y)
+  return ([Math]::Abs($c.R - $r) -le $tol -and [Math]::Abs($c.G - $g) -le $tol -and [Math]::Abs($c.B - $b) -le $tol)
 }
 function Stop-App {
   if ($script:p -and -not $script:p.HasExited) {
@@ -189,6 +218,35 @@ function Scenario-CleanClose {
   else { Stop-App }
 }
 
+function Scenario-ClickMarker {
+  "the click marker lands where the click was (not 60 DIPs below)"
+  $h = Start-App
+  [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  # Client coordinates, in pixels, scaled for the window's DPI (the
+  # harness is DPI-aware, so these are real pixels). Click at DIP (200, 150).
+  $r = New-Object S+RECT; [S]::GetClientRect($h, [ref]$r) | Out-Null
+  $wp = New-Object S+RECT; [S]::GetWindowRect($h, [ref]$wp) | Out-Null
+  $cx = 200; $cy = 150
+  $lp = [IntPtr](($cy -shl 16) -bor $cx)
+  [S]::PostMessage($h, 0x201, [IntPtr]1, $lp) | Out-Null   # WM_LBUTTONDOWN, MK_LBUTTON
+  Start-Sleep -Milliseconds 500
+  $bmp = Shot-Client $h "click-marker"
+  # The marker is a 2*MARKER_RADIUS-DIP square centred on the click.
+  # Measure WHERE it is - scan a column through the click x and take the
+  # gold run's centre - rather than sampling one pixel: at 125% the old
+  # 60-DIP bug shifts by 75 px, and the window frame is ~72 px tall, so a
+  # single-pixel check can be right for the wrong reason.
+  $gold = { param($x, $y) Pixel-Is $bmp $x $y 255 215 0 12 }
+  $top = -1; $bot = -1
+  for ($y = 0; $y -lt $bmp.Height; $y++) { if (& $gold $cx $y) { if ($top -lt 0) { $top = $y }; $bot = $y } }
+  $bmp.Dispose()
+  $centre = if ($top -lt 0) { -1 } else { ($top + $bot) / 2 }
+  Check "marker found" ($top -ge 0) "no marker colour in column $cx"
+  Check "marker centred on the click (issue #9)" ([Math]::Abs($centre - $cy) -le 3) "marker centre at y=$centre, click at y=$cy"
+  Check "marker NOT 60 DIPs below the click" ($top -lt 0 -or ($bot -lt ($cy + 60))) "the old offset is still there"
+  Stop-App
+}
+
 # ---- run ------------------------------------------------------------------
 
 try {
@@ -196,6 +254,7 @@ try {
   Scenario-UnsavedTriad
   Scenario-AboutAndHelp
   Scenario-LaunchPathAndSingleInstance
+  Scenario-ClickMarker
   Scenario-CleanClose
 } catch {
   "  FAIL  harness error: $_"

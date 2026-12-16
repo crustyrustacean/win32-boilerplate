@@ -478,6 +478,13 @@ cargo test --test smoke -- --ignored --nocapture
 
 ### Two kinds of test
 
+The smoke harness looks at *pixels* where it must: the click-marker scenario
+prints the window with `PrintWindow(PW_RENDERFULLCONTENT)` - not a screen
+capture, which once caught the terminal sitting on top of the app - crops to
+the client area, and measures the marker's bounding box against the click.
+Sampling a single pixel would have been right for the wrong reason: at
+125% the 60-DIP bug shifts by 75 px and the window frame is ~72 px tall.
+
 `cargo test` is the windowless layer: every rule in `app.rs`, the URL
 splitter, the DWrite layout geometry - fast, deterministic, no desktop.
 It is why the sub-systems land without the app breaking, and it has a
@@ -616,6 +623,8 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 32 | A `Copy` pointer to state parked in a window, held in a local across a modal call. The MessageBox pumps; the user closes the window under it; `WM_NCDESTROY` frees the state and nulls the slot; the outer frame's *copy* is still non-null, so its null check passes and the next use is a use-after-free | `win/airlock.rs` | **fixed**: `BundlePtr` is not `Copy`, every access is a fresh `bundle(hwnd)` at the point of use, and nothing passes one across a call that pumps. Found by audit (#1) |
 | 33 | A `SAFETY:` comment asserting "the bundle is parked" beside a raw `&*bundle.0` - four times - with nothing enforcing it. A message arriving before `WM_NCCREATE` or after `WM_NCDESTROY` would have made each one undefined behaviour | `win/airlock.rs` | **fixed**: the raw pointer is private to `BundlePtr`; every access goes through a checked `with_bundle`/`with`/`read`, so the null check cannot be skipped. `clippy::undocumented_unsafe_blocks` is now `deny`. Found by audit (#2) |
 | 34 | `WM_COPYDATA` is deliverable by **any process on the desktop**, and every field is the sender's word: the struct pointer, `dwData`, `cbData`, `lpData`. Windows marshals the payload, so the pointer is *readable* for the call - but `from_raw_parts` on a null `lpData` is undefined behaviour even at length 0, a `cbData` of 2 GB is a 2 GB read, and a `dwData` nobody checks means any sender's bytes are your path. The sender had `dwData: 0 // our one and only message type` and the receiver never looked | `win/airlock.rs` | **fixed**: `copydata_path` checks in order - lParam non-null, `dwData` == our tag, `0 < cbData <= 32 KiB`, `lpData` non-null - before the slice; the bytes half is a pure, tested decoder. Verified with hostile messages from outside the process. Found by audit (#3) |
+| 35 | `draw()` documented "nothing from here to EndDraw may return early" and then had two `?` between `BeginDraw` and `EndDraw` - one of them `CreateSolidColorBrush` *inside* a `PushAxisAlignedClip`/`Pop` pair. A failed brush creation would skip `ValidateRect` (infinite `WM_PAINT`, [PAIN] #12 again) AND leave D2D's clip stack unbalanced. Plus a brush allocated per frame, against the module's own rule | `win/d2d.rs` | **fixed** structurally: every fallible call - `GetMetrics` for the status panes included - runs *before* `BeginDraw` into owned data; the document's brush is a long-lived `Target` member recolored per frame. The draw section is now a straight line with nothing left to `?`. Found by audit (#4) |
+| 36 | `WM_LBUTTONDOWN`'s coordinates are **client** coordinates - origin at the client area's top-left, which is exactly D2D's origin - and the marker added `HEADER_HEIGHT` to y as if they were window-relative. Every click drew its marker 60 DIPs below the click. Lived since the D2D swap; invisible to every title-based test | `win/d2d.rs` | **fixed**: the term is gone. The smoke harness now scans a column for the marker and asserts its centre is the click - verified by restoring the bug and watching the harness fail (centre at y=224.5 for a click at y=150). Found by audit (#9) |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
