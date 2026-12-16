@@ -10,11 +10,13 @@ Pixels are **Direct2D**, text is **DirectWrite**, and nothing else.
 
 It is both a **starter** (copy it, rename the window class, start deleting)
 and a **tour**: every line that bit while writing it has a short comment,
-and every Win32 surprise has a number ([PAIN] #1-#31).
+and every Win32 surprise has a number ([PAIN] #1-#43).
+
+![The window: a header, the document, a status bar](docs/window.png)
 
 ```
 cargo run --release                 # opens the window; try the File menu
-cargo test                          # 43 tests: app logic, text layout, no window needed
+cargo test                          # 53 tests: app logic, text layout, no window needed
 cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
                                     # drives the real window: menus, dialogs, handoff
 ```

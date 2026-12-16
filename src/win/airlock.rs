@@ -746,6 +746,8 @@ fn execute(hwnd: HWND, effect: Effect) {
 
 
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

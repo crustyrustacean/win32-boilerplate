@@ -824,6 +824,8 @@ pub fn handle_save_done(s: &mut AppState, path: std::path::PathBuf) -> Effect {
 
 // No window needed: call a handler, check the state and the effect.
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -67,8 +67,8 @@ fn system_palette() -> crate::app::Theme {
     use windows::Win32::Graphics::Gdi::{
         GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
-    // SAFETY: plain Win32 call; cannot fail (returns a color for any index).
     let rgba = |index| {
+        // SAFETY: plain Win32 call; cannot fail (returns a color for any index).
         let c = unsafe { GetSysColor(index) };
         Rgba((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8, 255)
     };

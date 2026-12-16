@@ -18,3 +18,16 @@ windows-numerics = "0.101"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+[lints.clippy]
+# The repo's premise is that every unsafe block says why it is sound, in a
+# SAFETY comment. That was a convention; it is now a compile error to break
+# it. Three of the audit's High findings were SAFETY comments asserting
+# something the code did not enforce ([PAIN] #33, #35) - a lint would have
+# made the author look at each one.
+undocumented_unsafe_blocks = "deny"
+# The other conventions the code already keeps, made mechanical.
+panic_in_result_fn = "deny"          # a Result-returning fn returns its errors
+unwrap_used = "warn"                 # outside tests, an unwrap is a crash waiting
+expect_used = "warn"
+# ... but tests are allowed to unwrap: that is what tests are for.

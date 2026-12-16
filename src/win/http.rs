@@ -265,6 +265,8 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
 
 
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     // Headless: splitting a URL needs no network and no window. The GET
     // itself is not unit-tested - it is the one thing here that is not
@@ -306,6 +308,8 @@ mod tests {
 }
 
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod error_tests {
     use super::*;
 

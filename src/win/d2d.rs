@@ -159,6 +159,7 @@ impl D2dRenderer {
         let d2d = unsafe {
             D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?
         };
+        // SAFETY: plain COM factory call; the generic picks the type.
         let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)? };
         let text_format = make_text_format(&dwrite, HEADER_FONT_SIZE)?;
         let doc_format = make_text_format(&dwrite, DOC_FONT_SIZE)?;
@@ -320,12 +321,12 @@ impl D2dRenderer {
         if self.target.is_none() {
             self.create_target(hwnd, pixels)?;
         }
-        let layout = self
-            .layout
-            .as_ref()
-            .expect("layout() runs before draw()");
-        // SAFETY: the target was just ensured above.
-        let target = self.target.as_ref().unwrap();
+        // Both are established above or by layout(): if either is
+        // somehow missing, the honest answer is "nothing drawn", not a
+        // panic on the UI thread. (The lint does not allow unwrap here,
+        // and it is right: a panic in WndProc takes the process down.)
+        let Some(layout) = self.layout.as_ref() else { return Ok(()) };
+        let Some(target) = self.target.as_ref() else { return Ok(()) };
 
         // The client size in DIPs: everything below is in DIPs, and the
         // body and the status strip meet at this line.
@@ -506,6 +507,8 @@ fn client_px(hwnd: HWND) -> Result<Option<D2D_SIZE_U>> {
 }
 
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     // These run headless: the factories and text layouts need no window.
     // Only the render target does, and it is never created in tests.

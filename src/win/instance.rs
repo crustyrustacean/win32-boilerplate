@@ -70,6 +70,7 @@ pub fn claim() -> Claim {
             // CreateMutexW succeeds even when the mutex already existed; the
             // error code says which. (GetLastError semantics: the Result
             // carries it.)
+            // SAFETY: plain Win32 call; reads the thread's last error.
             if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
                 Claim::Second
             } else {

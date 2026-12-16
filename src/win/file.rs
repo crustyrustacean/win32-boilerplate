@@ -132,6 +132,8 @@ pub(super) fn write(path: &Path, doc: &Text) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

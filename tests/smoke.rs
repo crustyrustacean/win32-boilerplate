@@ -5,6 +5,8 @@
 //
 // The GET itself is the only impure thing in win/http.rs; everything else
 // there (URL splitting) is unit-tested headless.
+// Tests unwrap: that is what tests are for.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[test]
 #[ignore]
