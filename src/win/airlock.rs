@@ -331,9 +331,13 @@ unsafe fn dispatch(
                     // app::wants_dark_chrome, the mechanism here. Read the
                     // resolved palette back out of the state, never the
                     // raw probe - the floor reports, the app decides.
-                    let dark = bundle(hwnd).read(|s| app::wants_dark_chrome(s.theme));
-                    if dark == Some(true) {
-                        theme::set_dark_mode(hwnd, true);
+                    // [PAIN] #38: this used to send `true` and only
+                    // `true` - dark chrome was set, never unset, so a
+                    // dark -> light flip repainted the client and left
+                    // the title bar dark. The hint is a boolean: send
+                    // both values.
+                    if let Some(dark) = bundle(hwnd).read(|s| app::wants_dark_chrome(s.theme)) {
+                        theme::set_dark_mode(hwnd, dark);
                     }
                     act(hwnd, effect);
                 }
