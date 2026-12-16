@@ -40,6 +40,9 @@ public class S {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hw, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hw);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageS(IntPtr hw, uint m, IntPtr w, string l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -211,14 +214,51 @@ function Scenario-LaunchPathAndSingleInstance {
 
 # Types `path` into a Save As dialog's file-name box and presses Enter.
 # The box is the dialog's first Edit (ComboBoxEx32 > ComboBox > Edit).
+# The file dialog's file-name box, or Zero. WAITS for it to exist.
+#
+# The dialog window is findable the instant it appears, but the
+# file-name box is not: the common dialog builds its shell band (address
+# bar, search, file-name box) asynchronously, and while it does, the
+# control id 1001 is a ToolbarWindow32 placeholder - WM_SETTEXT on it
+# "works" (reads back fine) and writes nothing to disk. Only once the
+# band settles is 1001 an Edit. So: poll for a control with a known id
+# whose class is Edit, and give up after 6 s. No number of milliseconds
+# is the right number; the thing itself is the signal. ([PAIN] #46.)
+function FileBox-Edit($d) {
+  for ($i = 0; $i -lt 60; $i++) {
+    foreach ($id in 1148, 1001) {
+      $script:fbEdit = [IntPtr]::Zero
+      $cb = [S+EnumProc]{ param($hw, $l)
+        if ([S]::GetDlgCtrlID($hw) -eq $id) {
+          $c = New-Object System.Text.StringBuilder 64; [void][S]::GetClassName($hw, $c, 64)
+          if ($c.ToString() -eq 'Edit') { $script:fbEdit = $hw; return $false }
+        }
+        return $true }
+      [void][S]::EnumChildWindows($d, $cb, [IntPtr]::Zero)
+      if ($script:fbEdit -ne [IntPtr]::Zero) { return $script:fbEdit }
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  return [IntPtr]::Zero
+}
+# Answers a Save As dialog with a full path and OK, and WAITS for the
+# dialog to close. Returns false if it would not.
+#
+# This used to type the path with SendKeys - real keystrokes to whatever
+# window had focus - and the caller slept a fixed 900 ms. It worked only
+# while the dialog's own focus happened to land on the file-name box, and
+# the file-name box did not even EXIST for the first ~400 ms. [PAIN] #46.
 function Save-As($d, $path) {
-  $cb = [S]::FindWindowEx($d, [IntPtr]::Zero, "ComboBoxEx32", $null)
-  $c2 = [S]::FindWindowEx($cb, [IntPtr]::Zero, "ComboBox", $null)
-  $ed = [S]::FindWindowEx($c2, [IntPtr]::Zero, "Edit", $null)
-  [S]::SetForegroundWindow($d) | Out-Null; Start-Sleep -Milliseconds 200
-  Add-Type -AssemblyName System.Windows.Forms
-  [System.Windows.Forms.SendKeys]::SendWait($path); Start-Sleep -Milliseconds 200
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+  foreach ($try in 1..3) {
+    $e = FileBox-Edit $d
+    if ($e -eq [IntPtr]::Zero) { break }
+    [void][S]::SendMessageS($e, 0x000C, [IntPtr]::Zero, $path)   # WM_SETTEXT
+    Start-Sleep -Milliseconds 300
+    Answer $d 1                                                  # IDOK
+    if (Wait-Gone $d) { return $true }
+  }
+  Answer $d 2   # give up: cancel rather than leave it hanging
+  return $false
 }
 function Scenario-LayoutDoesNotLeak {
   "New forgets the previous file's BOM and line endings (issue #10)"
@@ -234,9 +274,12 @@ function Scenario-LayoutDoesNotLeak {
   $d = Wait-Dialog "Save As"
   Check "Save As appeared" ($d -ne [IntPtr]::Zero) "no dialog"
   if ($d -ne [IntPtr]::Zero) {
-    Save-As $d $dst
-    Start-Sleep -Milliseconds 900
-    if (Test-Path $dst) {
+    $answered = Save-As $d $dst
+    Check "Save As accepted the path" $answered "the dialog did not close"
+    # The write lands after the dialog closes; wait for the file, not a number.
+    $written = $false
+    foreach ($i in 1..40) { if (Test-Path $dst) { $written = $true; break }; Start-Sleep -Milliseconds 100 }
+    if ($written) {
       $b = [System.IO.File]::ReadAllBytes($dst)
       $bom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
       Check "the new file has no leaked BOM" (-not $bom) ("$($b.Length) bytes, BOM=$bom - the old file's BOM leaked")
