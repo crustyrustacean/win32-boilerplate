@@ -524,6 +524,14 @@ pub struct AppState {
     /// user's settings and on every `WM_SETTINGCHANGE` that means a theme
     /// change; the window is a pure function of it like everything else.
     pub theme: Theme,
+    /// Whether that theme is the user's High Contrast palette. A fact
+    /// about the environment, recorded when the settings were read -
+    /// NOT derived from the colours. \[PAIN\] #43: the status bar used to
+    /// say "high contrast" only if `theme == HIGH_CONTRAST`, the
+    /// last-resort CONSTANT; with the user's own system colours in
+    /// force the palette is never that constant, so the bar said "dark"
+    /// or "light" while the screen was in High Contrast.
+    pub high_contrast: bool,
     /// The document.
     pub doc: Doc,
     /// A fetch is in flight. The window is a pure function of this too.
@@ -560,6 +568,7 @@ impl Default for AppState {
             last_click: None,
             size: (0, 0),
             theme: LIGHT,
+            high_contrast: false,
             doc: Doc::default(),
             fetching: false,
             pending: None,
@@ -651,7 +660,7 @@ pub fn status_text(s: &AppState) -> Vec<String> {
     if s.dpi != 96 {
         panes.push(format!("{}%", s.dpi * 100 / 96));
     }
-    panes.push(if s.theme == HIGH_CONTRAST {
+    panes.push(if s.high_contrast {
         "high contrast".to_owned()
     } else if wants_dark_chrome(s.theme) {
         "dark".to_owned()
@@ -670,10 +679,11 @@ pub fn status_text(s: &AppState) -> Vec<String> {
 /// new message arm.
 pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect {
     let theme = theme_for(choice);
-    if s.theme == theme {
+    if s.theme == theme && s.high_contrast == choice.high_contrast {
         Effect::Nothing
     } else {
         s.theme = theme;
+        s.high_contrast = choice.high_contrast;
         Effect::Repaint
     }
 }
@@ -853,7 +863,9 @@ c".to_owned();
         assert_eq!(status_text(&s)[0], "3 lines, 5 characters");
         s.theme = DARK;
         assert_eq!(status_text(&s)[1], "dark");
-        s.theme = HIGH_CONTRAST;
+        // The label is a FACT the app was told, not a guess from colours:
+        // it goes through the settings handler, like the real app.
+        handle_settings_changed(&mut s, ThemeChoice { dark: false, high_contrast: true, system: None });
         assert_eq!(status_text(&s)[1], "high contrast");
         // A scaled monitor shows its scale; 100% shows nothing.
         assert_eq!(handle_dpi_changed(&mut s, 144), Effect::Repaint);
@@ -918,6 +930,24 @@ c".to_owned();
         let hc = |dark| ThemeChoice { dark, high_contrast: true, system: None };
         assert_eq!(theme_for(hc(false)), HIGH_CONTRAST);
         assert_eq!(theme_for(hc(true)), HIGH_CONTRAST);
+    }
+
+    #[test]
+    fn high_contrast_is_reported_even_with_the_users_own_colors() {
+        // [PAIN] #43: with the system palette in force, the theme is not
+        // the HIGH_CONTRAST constant - and the bar still must say so.
+        let mut s = AppState::default();
+        let theirs = Theme {
+            paper: Rgba(1, 2, 3, 255),
+            ink: Rgba(250, 250, 250, 255),
+            ..HIGH_CONTRAST
+        };
+        assert_ne!(theirs, HIGH_CONTRAST);
+        handle_settings_changed(&mut s, ThemeChoice { dark: false, high_contrast: true, system: Some(theirs) });
+        assert_eq!(status_text(&s).last().map(String::as_str), Some("high contrast"));
+        // and back to light: the fact clears too.
+        handle_settings_changed(&mut s, ThemeChoice::LIGHT);
+        assert_eq!(status_text(&s).last().map(String::as_str), Some("light"));
     }
 
     #[test]
