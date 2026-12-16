@@ -102,7 +102,11 @@ pub struct Shortcut {
 impl Shortcut {
     /// Ctrl + a key.
     pub const fn ctrl(key: char) -> Self {
-        Self { key, ctrl: true, shift: false }
+        Self {
+            key,
+            ctrl: true,
+            shift: false,
+        }
     }
 }
 
@@ -136,16 +140,40 @@ pub const MENUS: &[Menu] = &[
     Menu {
         name: "File",
         items: &[
-            MenuItem { label: "New", shortcut: Some(Shortcut::ctrl('N')), command: Command::New },
-            MenuItem { label: "Open...", shortcut: Some(Shortcut::ctrl('O')), command: Command::Open },
-            MenuItem { label: "Save", shortcut: Some(Shortcut::ctrl('S')), command: Command::Save },
-            MenuItem { label: "Fetch example", shortcut: Some(Shortcut::ctrl('F')), command: Command::Fetch },
-            MenuItem { label: "Exit", shortcut: None, command: Command::Exit },
+            MenuItem {
+                label: "New",
+                shortcut: Some(Shortcut::ctrl('N')),
+                command: Command::New,
+            },
+            MenuItem {
+                label: "Open...",
+                shortcut: Some(Shortcut::ctrl('O')),
+                command: Command::Open,
+            },
+            MenuItem {
+                label: "Save",
+                shortcut: Some(Shortcut::ctrl('S')),
+                command: Command::Save,
+            },
+            MenuItem {
+                label: "Fetch example",
+                shortcut: Some(Shortcut::ctrl('F')),
+                command: Command::Fetch,
+            },
+            MenuItem {
+                label: "Exit",
+                shortcut: None,
+                command: Command::Exit,
+            },
         ],
     },
     Menu {
         name: "Help",
-        items: &[MenuItem { label: "About...", shortcut: None, command: Command::About }],
+        items: &[MenuItem {
+            label: "About...",
+            shortcut: None,
+            command: Command::About,
+        }],
     },
 ];
 
@@ -336,7 +364,10 @@ pub fn describe(incident: &Incident) -> Notice {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
     let writing = matches!(incident, Incident::SaveFailed { .. });
-    Notice::error(title, format!("Could not {verb} {name}: {}.", reason_for(kind, writing)))
+    Notice::error(
+        title,
+        format!("Could not {verb} {name}: {}.", reason_for(kind, writing)),
+    )
 }
 
 /// The reason in the user's terms. `writing` selects the phrasing when one
@@ -393,7 +424,11 @@ pub fn handle_fetch_done(s: &mut AppState) -> Effect {
 /// `handle_command(Command::New)`, which yields the clean, empty
 /// default document (a fresh window must not ask "save changes?").
 pub fn handle_replace(s: &mut AppState, text: String) -> Effect {
-    s.doc = Doc { text, path: None, dirty: true };
+    s.doc = Doc {
+        text,
+        path: None,
+        dirty: true,
+    };
     Effect::Repaint
 }
 
@@ -479,10 +514,18 @@ pub struct ThemeChoice {
 
 impl ThemeChoice {
     /// Light, no High Contrast, no system palette.
-    pub const LIGHT: ThemeChoice = ThemeChoice { dark: false, high_contrast: false, system: None };
+    pub const LIGHT: ThemeChoice = ThemeChoice {
+        dark: false,
+        high_contrast: false,
+        system: None,
+    };
 
     /// Dark, no High Contrast, no system palette.
-    pub const DARK: ThemeChoice = ThemeChoice { dark: true, high_contrast: false, system: None };
+    pub const DARK: ThemeChoice = ThemeChoice {
+        dark: true,
+        high_contrast: false,
+        system: None,
+    };
 }
 
 /// The palette for a [`ThemeChoice`]. High Contrast wins: accessibility
@@ -669,7 +712,10 @@ pub fn status_text(s: &AppState) -> Vec<String> {
             (c + 1, l)
         }
     });
-    panes.push(format!("{lines} line{}, {chars} characters", if lines == 1 { "" } else { "s" }));
+    panes.push(format!(
+        "{lines} line{}, {chars} characters",
+        if lines == 1 { "" } else { "s" }
+    ));
     if s.dpi != 96 {
         panes.push(format!("{}%", s.dpi * 100 / 96));
     }
@@ -751,7 +797,9 @@ pub fn discard_verdict(s: &mut AppState, intent: Pending) -> Verdict {
     if !s.doc.dirty {
         return Verdict::Proceed;
     }
-    let question = describe(&Incident::UnsavedChanges { name: s.doc.display_name() });
+    let question = describe(&Incident::UnsavedChanges {
+        name: s.doc.display_name(),
+    });
     s.pending = Some(intent);
     Verdict::Ask(question)
 }
@@ -821,7 +869,11 @@ pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effect {
 /// data; the app decides what it means. Repaints, because the window is a
 /// pure function of the state and the state just changed.
 pub fn handle_load(s: &mut AppState, text: String, path: std::path::PathBuf) -> Effect {
-    s.doc = Doc { text, path: Some(path), dirty: false };
+    s.doc = Doc {
+        text,
+        path: Some(path),
+        dirty: false,
+    };
     Effect::Repaint
 }
 
@@ -859,7 +911,11 @@ mod tests {
         assert_eq!(title_text(&s), "Untitled*");
         s.fetching = true;
         assert_eq!(title_text(&s), "Untitled* (fetching...)");
-        s.doc = Doc { text: String::new(), path: Some("C:/notes.txt".into()), dirty: false };
+        s.doc = Doc {
+            text: String::new(),
+            path: Some("C:/notes.txt".into()),
+            dirty: false,
+        };
         s.fetching = false;
         assert_eq!(title_text(&s), "notes.txt");
     }
@@ -874,13 +930,21 @@ mod tests {
         s.fetching = false;
         s.doc.text = "a
 b
-c".to_owned();
+c"
+        .to_owned();
         assert_eq!(status_text(&s)[0], "3 lines, 5 characters");
         s.theme = DARK;
         assert_eq!(status_text(&s)[1], "dark");
         // The label is a FACT the app was told, not a guess from colours:
         // it goes through the settings handler, like the real app.
-        handle_settings_changed(&mut s, ThemeChoice { dark: false, high_contrast: true, system: None });
+        handle_settings_changed(
+            &mut s,
+            ThemeChoice {
+                dark: false,
+                high_contrast: true,
+                system: None,
+            },
+        );
         assert_eq!(status_text(&s)[1], "high contrast");
         // A scaled monitor shows its scale; 100% shows nothing.
         assert_eq!(handle_dpi_changed(&mut s, 144), Effect::Repaint);
@@ -899,12 +963,26 @@ c".to_owned();
     #[test]
     fn loading_replaces_the_document_and_makes_it_clean() {
         let mut s = AppState {
-            doc: Doc { text: "old".into(), dirty: true, ..Doc::default() },
+            doc: Doc {
+                text: "old".into(),
+                dirty: true,
+                ..Doc::default()
+            },
             ..AppState::default()
         };
         let path = std::path::PathBuf::from("notes.txt");
-        assert_eq!(handle_load(&mut s, "new".into(), path.clone()), Effect::Repaint);
-        assert_eq!(s.doc, Doc { text: "new".into(), path: Some(path), dirty: false });
+        assert_eq!(
+            handle_load(&mut s, "new".into(), path.clone()),
+            Effect::Repaint
+        );
+        assert_eq!(
+            s.doc,
+            Doc {
+                text: "new".into(),
+                path: Some(path),
+                dirty: false
+            }
+        );
     }
 
     #[test]
@@ -920,9 +998,15 @@ c".to_owned();
         assert_eq!(title_text(&s), "Untitled*");
 
         // Saved: the star goes, and the path is remembered by the app.
-        assert_eq!(handle_save_done(&mut s, "saved.txt".into()), Effect::Repaint);
+        assert_eq!(
+            handle_save_done(&mut s, "saved.txt".into()),
+            Effect::Repaint
+        );
         assert!(!s.doc.dirty);
-        assert_eq!(s.doc.path.as_deref(), Some(std::path::Path::new("saved.txt")));
+        assert_eq!(
+            s.doc.path.as_deref(),
+            Some(std::path::Path::new("saved.txt"))
+        );
 
         // Named: the file's name.
         let path = std::path::PathBuf::from("notes.txt");
@@ -942,7 +1026,11 @@ c".to_owned();
     fn high_contrast_beats_dark_which_beats_light() {
         assert_eq!(theme_for(ThemeChoice::LIGHT), LIGHT);
         assert_eq!(theme_for(ThemeChoice::DARK), DARK);
-        let hc = |dark| ThemeChoice { dark, high_contrast: true, system: None };
+        let hc = |dark| ThemeChoice {
+            dark,
+            high_contrast: true,
+            system: None,
+        };
         assert_eq!(theme_for(hc(false)), HIGH_CONTRAST);
         assert_eq!(theme_for(hc(true)), HIGH_CONTRAST);
     }
@@ -958,8 +1046,18 @@ c".to_owned();
             ..HIGH_CONTRAST
         };
         assert_ne!(theirs, HIGH_CONTRAST);
-        handle_settings_changed(&mut s, ThemeChoice { dark: false, high_contrast: true, system: Some(theirs) });
-        assert_eq!(status_text(&s).last().map(String::as_str), Some("high contrast"));
+        handle_settings_changed(
+            &mut s,
+            ThemeChoice {
+                dark: false,
+                high_contrast: true,
+                system: Some(theirs),
+            },
+        );
+        assert_eq!(
+            status_text(&s).last().map(String::as_str),
+            Some("high contrast")
+        );
         // and back to light: the fact clears too.
         handle_settings_changed(&mut s, ThemeChoice::LIGHT);
         assert_eq!(status_text(&s).last().map(String::as_str), Some("light"));
@@ -969,25 +1067,49 @@ c".to_owned();
     fn in_high_contrast_the_users_own_colors_win() {
         // The floor read the user's system colors: those ARE the palette,
         // whatever our fallback says - they were chosen for a need.
-        let theirs = Theme { paper: Rgba(1, 2, 3, 255), ..HIGH_CONTRAST };
-        let hc = ThemeChoice { dark: false, high_contrast: true, system: Some(theirs) };
+        let theirs = Theme {
+            paper: Rgba(1, 2, 3, 255),
+            ..HIGH_CONTRAST
+        };
+        let hc = ThemeChoice {
+            dark: false,
+            high_contrast: true,
+            system: Some(theirs),
+        };
         assert_eq!(theme_for(hc), theirs);
         // Outside High Contrast the system palette is irrelevant even if
         // a stale one were passed: the user's light/dark choice rules.
-        let not_hc = ThemeChoice { dark: true, high_contrast: false, system: Some(theirs) };
+        let not_hc = ThemeChoice {
+            dark: true,
+            high_contrast: false,
+            system: Some(theirs),
+        };
         assert_eq!(theme_for(not_hc), DARK);
     }
 
     #[test]
     fn a_theme_change_repaints_and_an_echo_does_not() {
-        let mut s = AppState { theme: LIGHT, ..Default::default() };
+        let mut s = AppState {
+            theme: LIGHT,
+            ..Default::default()
+        };
         // The user flips to dark: state changes, repaint requested.
-        assert_eq!(handle_settings_changed(&mut s, ThemeChoice::DARK), Effect::Repaint);
+        assert_eq!(
+            handle_settings_changed(&mut s, ThemeChoice::DARK),
+            Effect::Repaint
+        );
         assert_eq!(s.theme, DARK);
         // The same broadcast again (apps get echoes): no repaint.
-        assert_eq!(handle_settings_changed(&mut s, ThemeChoice::DARK), Effect::Nothing);
+        assert_eq!(
+            handle_settings_changed(&mut s, ThemeChoice::DARK),
+            Effect::Nothing
+        );
         // High Contrast wins over the running dark theme.
-        let hc = ThemeChoice { dark: true, high_contrast: true, system: None };
+        let hc = ThemeChoice {
+            dark: true,
+            high_contrast: true,
+            system: None,
+        };
         assert_eq!(handle_settings_changed(&mut s, hc), Effect::Repaint);
         assert_eq!(s.theme, HIGH_CONTRAST);
     }
@@ -998,7 +1120,10 @@ c".to_owned();
         assert!(wants_dark_chrome(DARK));
         assert!(wants_dark_chrome(HIGH_CONTRAST));
         // A future palette needs no new decision: dark paper, dark chrome.
-        let midnight = Theme { paper: Rgba(16, 24, 48, 255), ..DARK };
+        let midnight = Theme {
+            paper: Rgba(16, 24, 48, 255),
+            ..DARK
+        };
         assert!(wants_dark_chrome(midnight));
     }
 
@@ -1007,10 +1132,18 @@ c".to_owned();
         assert_eq!(command(0), None);
         for (i, item) in menu_items().enumerate() {
             let id = (i + 1) as u16;
-            assert_eq!(command(id), Some(item.command), "id {id} must map back to {}", item.label);
+            assert_eq!(
+                command(id),
+                Some(item.command),
+                "id {id} must map back to {}",
+                item.label
+            );
         }
         // One past the end is not a command either.
-        assert_eq!(command(MENUS.iter().map(|m| m.items.len()).sum::<usize>() as u16 + 1), None);
+        assert_eq!(
+            command(MENUS.iter().map(|m| m.items.len()).sum::<usize>() as u16 + 1),
+            None
+        );
     }
 
     /// The two constructors are the two severities that only acknowledge:
@@ -1034,7 +1167,11 @@ c".to_owned();
         let a = about();
         assert!(a.title.starts_with("About "), "{}", a.title);
         assert!(a.message.contains(APP_NAME), "{}", a.message);
-        assert!(a.message.contains(env!("CARGO_PKG_VERSION")), "{}", a.message);
+        assert!(
+            a.message.contains(env!("CARGO_PKG_VERSION")),
+            "{}",
+            a.message
+        );
         assert_eq!(a.question, None, "information, not a question");
         // And it rides the effects engine like every other message.
         let mut s = AppState::default();
@@ -1044,7 +1181,11 @@ c".to_owned();
     #[test]
     fn new_clears_the_document_and_the_rest_are_no_ops() {
         let mut s = AppState {
-            doc: Doc { text: "notes".into(), path: Some("n.txt".into()), dirty: true },
+            doc: Doc {
+                text: "notes".into(),
+                path: Some("n.txt".into()),
+                dirty: true,
+            },
             ..AppState::default()
         };
         assert_eq!(handle_command(&mut s, Command::New), Effect::Repaint);
@@ -1074,12 +1215,18 @@ c".to_owned();
             kind: std::io::ErrorKind::NotFound,
         });
         assert_eq!(save.title, "Save");
-        assert_eq!(save.message, "Could not save todo.txt: the folder does not exist.");
+        assert_eq!(
+            save.message,
+            "Could not save todo.txt: the folder does not exist."
+        );
         let open = describe(&Incident::OpenFailed {
             path: "todo.txt".into(),
             kind: std::io::ErrorKind::NotFound,
         });
-        assert_eq!(open.message, "Could not open todo.txt: the file does not exist.");
+        assert_eq!(
+            open.message,
+            "Could not open todo.txt: the file does not exist."
+        );
     }
 
     #[test]
@@ -1088,7 +1235,11 @@ c".to_owned();
             path: "x.txt".into(),
             kind: std::io::ErrorKind::Unsupported,
         });
-        assert!(e.message.ends_with("the system reported an error."), "{}", e.message);
+        assert!(
+            e.message.ends_with("the system reported an error."),
+            "{}",
+            e.message
+        );
     }
 
     #[test]
@@ -1123,23 +1274,35 @@ c".to_owned();
         assert!(s.doc.dirty, "a fetched document is unsaved");
         assert!(!s.doc.is_named());
 
-        let err = describe(&Incident::OpenFailed { path: "x".into(), kind: std::io::ErrorKind::Other });
+        let err = describe(&Incident::OpenFailed {
+            path: "x".into(),
+            kind: std::io::ErrorKind::Other,
+        });
         s.fetching = true;
-        assert_eq!(handle_fetch_failed(&mut s, err.clone()), Effect::Report(err));
+        assert_eq!(
+            handle_fetch_failed(&mut s, err.clone()),
+            Effect::Report(err)
+        );
         assert!(!s.fetching);
     }
 
     #[test]
     fn fetch_is_a_menu_command_that_returns_the_effect() {
         let mut s = AppState::default();
-        assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Fetch(EXAMPLE_URL.to_owned()));
+        assert_eq!(
+            handle_command(&mut s, Command::Fetch),
+            Effect::Fetch(EXAMPLE_URL.to_owned())
+        );
         assert!(s.fetching, "asking marks it in flight");
     }
 
     #[test]
     fn a_second_fetch_while_one_is_in_flight_is_ignored() {
         let mut s = AppState::default();
-        assert!(matches!(handle_command(&mut s, Command::Fetch), Effect::Fetch(_)));
+        assert!(matches!(
+            handle_command(&mut s, Command::Fetch),
+            Effect::Fetch(_)
+        ));
         assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Nothing);
     }
 
@@ -1176,8 +1339,14 @@ c".to_owned();
     #[test]
     fn cancel_keeps_the_document_and_clears_the_question() {
         let mut s = dirty();
-        assert!(matches!(discard_verdict(&mut s, Pending::Close), Verdict::Ask(_)));
-        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Cancelled);
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::Close),
+            Verdict::Ask(_)
+        ));
+        assert_eq!(
+            handle_consent(&mut s, Consent::Cancel),
+            ConsentOutcome::Cancelled
+        );
         assert!(s.doc.dirty, "the document is untouched");
         assert_eq!(s.doc.text, "unsaved work");
         assert!(s.pending.is_none(), "and the question is over");
@@ -1187,7 +1356,10 @@ c".to_owned();
     fn proceed_authorises_the_caller() {
         let mut s = dirty();
         discard_verdict(&mut s, Pending::Close);
-        assert_eq!(handle_consent(&mut s, Consent::DiscardAndProceed), ConsentOutcome::Proceed);
+        assert_eq!(
+            handle_consent(&mut s, Consent::DiscardAndProceed),
+            ConsentOutcome::Proceed
+        );
         assert!(s.pending.is_none());
         // The document is still dirty: the CALLER discards it (New) or
         // destroys the window (Close); the app only said yes.
@@ -1197,7 +1369,11 @@ c".to_owned();
     #[test]
     fn a_stale_answer_is_ignored() {
         let mut s = dirty();
-        assert_eq!(handle_consent(&mut s, Consent::DiscardAndProceed), ConsentOutcome::Stale, "no question was pending");
+        assert_eq!(
+            handle_consent(&mut s, Consent::DiscardAndProceed),
+            ConsentOutcome::Stale,
+            "no question was pending"
+        );
         assert!(s.doc.dirty, "and nothing was authorised");
     }
 
@@ -1206,21 +1382,36 @@ c".to_owned();
         // The reentrancy case: the box is up (pending is set) and a
         // second request arrives through the pumped message loop.
         let mut s = dirty();
-        assert!(matches!(discard_verdict(&mut s, Pending::Close), Verdict::Ask(_)));
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::Close),
+            Verdict::Ask(_)
+        ));
         assert_eq!(discard_verdict(&mut s, Pending::New), Verdict::Refused);
         assert_eq!(discard_verdict(&mut s, Pending::Open), Verdict::Refused);
         assert_eq!(s.pending, Some(Pending::Close), "the FIRST question wins");
         // And when it is answered, the way is clear again.
-        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Cancelled);
-        assert_eq!(handle_consent(&mut s, Consent::Cancel), ConsentOutcome::Stale);
-        assert!(matches!(discard_verdict(&mut s, Pending::New), Verdict::Ask(_)));
+        assert_eq!(
+            handle_consent(&mut s, Consent::Cancel),
+            ConsentOutcome::Cancelled
+        );
+        assert_eq!(
+            handle_consent(&mut s, Consent::Cancel),
+            ConsentOutcome::Stale
+        );
+        assert!(matches!(
+            discard_verdict(&mut s, Pending::New),
+            Verdict::Ask(_)
+        ));
     }
 
     #[test]
     fn yes_means_save_then_proceed() {
         let mut s = dirty();
         discard_verdict(&mut s, Pending::Close);
-        assert_eq!(handle_consent(&mut s, Consent::SaveAndProceed), ConsentOutcome::Proceed);
+        assert_eq!(
+            handle_consent(&mut s, Consent::SaveAndProceed),
+            ConsentOutcome::Proceed
+        );
         // The app does NOT mark it clean - the floor has not saved yet.
         // Only handle_save_done does that, after the write.
         assert!(s.doc.dirty, "still dirty until the floor reports the save");
@@ -1230,7 +1421,9 @@ c".to_owned();
     fn the_question_names_a_named_document() {
         let mut s = dirty();
         s.doc.path = Some(std::path::PathBuf::from("C:/notes/todo.txt"));
-        let Verdict::Ask(q) = discard_verdict(&mut s, Pending::Open) else { panic!() };
+        let Verdict::Ask(q) = discard_verdict(&mut s, Pending::Open) else {
+            panic!()
+        };
         assert!(q.message.contains("todo.txt"), "{}", q.message);
     }
 

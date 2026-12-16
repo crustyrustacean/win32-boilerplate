@@ -70,7 +70,12 @@ pub(super) fn spawn(hwnd: HWND, job: Job) {
         let raw = Box::into_raw(Box::new(result));
         // SAFETY: plain Win32 call. On failure the box leaks ([PAIN] #22b).
         let _ = unsafe {
-            PostMessageW(Some(HWND(hwnd as *mut _)), MSG_DONE, Default::default(), LPARAM(raw as isize))
+            PostMessageW(
+                Some(HWND(hwnd as *mut _)),
+                MSG_DONE,
+                Default::default(),
+                LPARAM(raw as isize),
+            )
         };
     });
 }

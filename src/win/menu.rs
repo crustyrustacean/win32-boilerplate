@@ -36,13 +36,13 @@
 // Ids: the flattened item index plus one, the same numbering
 // `app::command` inverts. Zero is never an item.
 
-use windows::core::{HSTRING, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, DestroyAcceleratorTable,
-    DestroyMenu, ACCEL, FCONTROL, FSHIFT, FVIRTKEY, HACCEL, HMENU, MF_POPUP, MF_STRING,
-    SetMenu,
+    ACCEL, AppendMenuW, CreateAcceleratorTableW, CreateMenu, CreatePopupMenu,
+    DestroyAcceleratorTable, DestroyMenu, FCONTROL, FSHIFT, FVIRTKEY, HACCEL, HMENU, MF_POPUP,
+    MF_STRING, SetMenu,
 };
+use windows::core::{HSTRING, Result};
 
 use crate::app::{self, Shortcut};
 
@@ -97,7 +97,12 @@ impl Menu {
                 }
                 // The bar holds the popup. [PAIN] #18: the handle rides in
                 // the usize slot; the label is the last argument.
-                AppendMenuW(bar.0, MF_POPUP, popup.0.0 as usize, &HSTRING::from(menu.name))?;
+                AppendMenuW(
+                    bar.0,
+                    MF_POPUP,
+                    popup.0.0 as usize,
+                    &HSTRING::from(menu.name),
+                )?;
                 // Ownership transferred: the bar now owns the popup. Forget
                 // the local owner or Drop would destroy the bar's subtree.
                 std::mem::forget(popup);
@@ -108,7 +113,8 @@ impl Menu {
                 .enumerate()
                 .filter_map(|(i, item)| {
                     item.shortcut.map(|s| ACCEL {
-                        fVirt: FVIRTKEY | if s.ctrl { FCONTROL } else { Default::default() }
+                        fVirt: FVIRTKEY
+                            | if s.ctrl { FCONTROL } else { Default::default() }
                             | if s.shift { FSHIFT } else { Default::default() },
                         key: (s.key.to_ascii_uppercase() as u32) as u16,
                         cmd: (i + 1) as u16,

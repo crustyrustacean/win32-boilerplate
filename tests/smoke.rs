@@ -11,9 +11,12 @@
 #[test]
 #[ignore]
 fn a_real_get_reaches_the_network() {
-    let body = win32_boilerplate::win::smoke_get("https://example.com/")
-        .expect("GET succeeds");
-    assert!(body.contains("Example Domain"), "{}", &body[..body.len().min(200)]);
+    let body = win32_boilerplate::win::smoke_get("https://example.com/").expect("GET succeeds");
+    assert!(
+        body.contains("Example Domain"),
+        "{}",
+        &body[..body.len().min(200)]
+    );
     eprintln!("fetched {} bytes", body.len());
 }
 
@@ -29,6 +32,9 @@ fn a_404_is_an_error_naming_the_status() {
     // The typed error: words, and no HRESULT riding along.
     assert!(msg_ok(&err), "{err}");
     assert!(err.contains("HTTP 404"), "{err}");
-    assert!(!err.contains("0x"), "an HRESULT leaked into the words: {err}");
+    assert!(
+        !err.contains("0x"),
+        "an HRESULT leaked into the words: {err}"
+    );
     eprintln!("404 -> {err}");
 }

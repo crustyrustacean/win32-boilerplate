@@ -62,7 +62,10 @@ pub(super) struct Layout {
 
 impl Layout {
     /// A new file's layout: the Windows convention.
-    pub const NEW: Layout = Layout { line_endings: LineEndings::Crlf, bom: false };
+    pub const NEW: Layout = Layout {
+        line_endings: LineEndings::Crlf,
+        bom: false,
+    };
 }
 
 impl Default for Layout {
@@ -95,10 +98,17 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Text, Failure> {
     if raw.contains('\0') {
         return Err(Failure::InvalidData);
     }
-    let line_endings = if raw.contains("\r\n") { LineEndings::Crlf } else { LineEndings::Lf };
+    let line_endings = if raw.contains("\r\n") {
+        LineEndings::Crlf
+    } else {
+        LineEndings::Lf
+    };
     // CRLF -> LF first, then any lone CR (classic Mac) -> LF.
     let text = raw.replace("\r\n", "\n").replace('\r', "\n");
-    Ok(Text { text, layout: Layout { line_endings, bom } })
+    Ok(Text {
+        text,
+        layout: Layout { line_endings, bom },
+    })
 }
 
 /// Encodes a document by the policy above. Pure, so it is tested.
@@ -149,7 +159,11 @@ mod tests {
     fn crlf_and_lone_cr_become_lf_and_crlf_is_remembered() {
         let t = decode(b"a\r\nb\rc").unwrap();
         assert_eq!(t.text, "a\nb\nc");
-        assert_eq!(t.layout.line_endings, LineEndings::Crlf, "any CRLF means CRLF");
+        assert_eq!(
+            t.layout.line_endings,
+            LineEndings::Crlf,
+            "any CRLF means CRLF"
+        );
         let lf = decode(b"a\nb").unwrap();
         assert_eq!(lf.layout.line_endings, LineEndings::Lf);
     }
@@ -158,13 +172,20 @@ mod tests {
     fn a_file_round_trips_byte_for_byte() {
         for bytes in [b"a\r\nb".as_slice(), b"a\nb", b"\xEF\xBB\xBFa\r\n"] {
             let t = decode(bytes).unwrap();
-            assert_eq!(encode(&t), bytes, "read then write must not change the file");
+            assert_eq!(
+                encode(&t),
+                bytes,
+                "read then write must not change the file"
+            );
         }
     }
 
     #[test]
     fn a_new_file_is_crlf_without_bom() {
-        let doc = Text { text: "a\nb".to_owned(), layout: Layout::NEW };
+        let doc = Text {
+            text: "a\nb".to_owned(),
+            layout: Layout::NEW,
+        };
         assert_eq!(encode(&doc), b"a\r\nb");
         assert!(!doc.layout.bom);
     }

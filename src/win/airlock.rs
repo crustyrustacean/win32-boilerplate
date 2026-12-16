@@ -29,17 +29,17 @@
 // reference into the state held across such a call would be aliased; hence
 // rule 2 above.
 
-use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, CREATESTRUCTW, GWLP_USERDATA, SWP_NOACTIVATE,
-    SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
+    PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
+use windows::core::HSTRING;
 
 use super::bridge;
 use super::d2d::D2dRenderer;
@@ -231,7 +231,9 @@ unsafe fn dispatch(
             act(hwnd, effect.unwrap_or(Effect::Nothing));
             // The render target resizes in pixels; the app reasons in DIPs.
             if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
-                bundle(hwnd).with_bundle(|b| b.renderer.resize(px)).unwrap_or(Ok(()))?;
+                bundle(hwnd)
+                    .with_bundle(|b| b.renderer.resize(px))
+                    .unwrap_or(Ok(()))?;
             }
             Ok(LRESULT(0))
         }
@@ -322,7 +324,10 @@ unsafe fn dispatch(
             // "HighContrast" on others). Either way the app is asked the
             // same question - what do the settings mean now - and repaints
             // only if the answer changed.
-            let means_palette = matches!(setting.as_deref(), Some("ImmersiveColorSet" | "Accessibility" | "HighContrast"));
+            let means_palette = matches!(
+                setting.as_deref(),
+                Some("ImmersiveColorSet" | "Accessibility" | "HighContrast")
+            );
             if means_palette {
                 let choice = theme::read();
                 let effect = bundle(hwnd).with(|s| app::handle_settings_changed(s, choice));
@@ -414,7 +419,9 @@ unsafe fn dispatch(
                         // The body is a new document that came from no
                         // file: the Windows convention, and NOT the last
                         // file's layout ([PAIN] #40).
-                        bundle(hwnd).with(app::handle_fetch_done).unwrap_or(Effect::Nothing);
+                        bundle(hwnd)
+                            .with(app::handle_fetch_done)
+                            .unwrap_or(Effect::Nothing);
                         act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
                     }
                     Err(reason) => {
@@ -484,7 +491,10 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
     // up to 256 units, stopping at the terminator.
     let wide = unsafe {
         let ptr = lparam.0 as *const u16;
-        (0..256).map(|i| *ptr.add(i)).take_while(|&u| u != 0).collect::<Vec<u16>>()
+        (0..256)
+            .map(|i| *ptr.add(i))
+            .take_while(|&u| u != 0)
+            .collect::<Vec<u16>>()
     };
     String::from_utf16(&wide).ok()
 }
@@ -502,7 +512,9 @@ fn decode_setting_name(lparam: LPARAM) -> Option<String> {
 /// verdict put the intent on record (`pending`) BEFORE the box appeared.
 /// Two boxes answered for one document is the bug this prevents.
 fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
-    let verdict = bundle(hwnd).with(|s| app::discard_verdict(s, intent)).unwrap_or(app::Verdict::Refused);
+    let verdict = bundle(hwnd)
+        .with(|s| app::discard_verdict(s, intent))
+        .unwrap_or(app::Verdict::Refused);
     match verdict {
         app::Verdict::Proceed => true,
         app::Verdict::Refused => false,
@@ -518,7 +530,9 @@ fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
             // Proceed -> the caller does nothing to a freed window.
             let outcome = bundle(hwnd).with(|s| app::handle_consent(s, consent));
             match outcome {
-                Some(app::ConsentOutcome::Proceed) if matches!(consent, app::Consent::SaveAndProceed) => {
+                Some(app::ConsentOutcome::Proceed)
+                    if matches!(consent, app::Consent::SaveAndProceed) =>
+                {
                     // Yes = save first. save_file is the same path as
                     // File > Save: for an unnamed document it asks for a
                     // name (Save As), and if the user backs out of THAT,
@@ -583,7 +597,12 @@ pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
 ///
 /// `layout` is `Layout::NEW` for a document that did not come from a
 /// file; the caller decides, because the caller knows where it came from.
-fn install_document(hwnd: HWND, text: String, path: Option<std::path::PathBuf>, layout: file::Layout) -> Effect {
+fn install_document(
+    hwnd: HWND,
+    text: String,
+    path: Option<std::path::PathBuf>,
+    layout: file::Layout,
+) -> Effect {
     let effect = bundle(hwnd).with_bundle(|b| {
         b.file_layout = layout;
         match path {
@@ -602,7 +621,10 @@ fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effe
     let file = match file::read(&path) {
         Ok(file) => file,
         Err(kind) => {
-            return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed { path, kind })));
+            return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed {
+                path,
+                kind,
+            })));
         }
     };
     let file::Text { text, layout } = file;
@@ -614,7 +636,13 @@ fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effe
 fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // Owned copy; the borrow ends here.
     let (current, text, layout) = bundle(hwnd)
-        .with_bundle(|b| (b.state.doc.path.clone(), b.state.doc.text.clone(), b.file_layout))
+        .with_bundle(|b| {
+            (
+                b.state.doc.path.clone(),
+                b.state.doc.text.clone(),
+                b.file_layout,
+            )
+        })
         .unwrap_or_default();
     let path = match current {
         Some(path) => path,
@@ -631,7 +659,10 @@ fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // remembered from the read, if this is the file that was read.
     let doc = file::Text { text, layout };
     if let Err(kind) = file::write(&path, &doc) {
-        return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed { path, kind })));
+        return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed {
+            path,
+            kind,
+        })));
     }
     // The app remembers the path, so the next Save does not ask again.
     let effect = bundle(hwnd).with(|s| app::handle_save_done(s, path));
@@ -665,7 +696,8 @@ fn copydata_path(lparam: LPARAM) -> Option<std::path::PathBuf> {
     // SAFETY: non-null, and for WM_COPYDATA Windows guarantees a
     // COPYDATASTRUCT at lParam for the duration of the call.
     let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
-    if data.dwData != COPYDATA_OPEN_PATH || data.cbData == 0 || data.cbData as usize > COPYDATA_MAX {
+    if data.dwData != COPYDATA_OPEN_PATH || data.cbData == 0 || data.cbData as usize > COPYDATA_MAX
+    {
         return None;
     }
     if data.lpData.is_null() {
@@ -673,7 +705,8 @@ fn copydata_path(lparam: LPARAM) -> Option<std::path::PathBuf> {
     }
     // SAFETY: `lpData` non-null and `cbData` bytes readable - both
     // checked above, and Windows marshals exactly `cbData` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
     decode_copydata(bytes)
 }
 
@@ -735,16 +768,17 @@ fn execute(hwnd: HWND, effect: Effect) {
             // it, then hand the URL to the worker.
             // SAFETY: plain Win32 call.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            bridge::spawn(hwnd, Box::new(move || bridge::Outcome {
-                subject: url.clone(),
-                result: http::get(&url).map_err(|e| e.to_string()),
-            }));
+            bridge::spawn(
+                hwnd,
+                Box::new(move || bridge::Outcome {
+                    subject: url.clone(),
+                    result: http::get(&url).map_err(|e| e.to_string()),
+                }),
+            );
         }
         Effect::Nothing => {}
     }
 }
-
-
 
 #[cfg(test)]
 // Tests unwrap: that is what tests are for.
@@ -765,7 +799,10 @@ mod tests {
     #[test]
     fn an_unterminated_path_decodes_too() {
         // cbData is authoritative; a sender that omits the NUL is fine.
-        assert_eq!(decode_copydata(b"C:\\a.txt").unwrap(), std::path::PathBuf::from(r"C:\a.txt"));
+        assert_eq!(
+            decode_copydata(b"C:\\a.txt").unwrap(),
+            std::path::PathBuf::from(r"C:\a.txt")
+        );
     }
 
     #[test]

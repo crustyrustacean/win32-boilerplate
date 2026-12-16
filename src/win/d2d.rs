@@ -38,26 +38,26 @@
 // (WM_SIZE, client rects); this module converts once, through the render
 // target's DPI, and everything downstream is DIPs.
 
-use windows::core::{Result, w};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
+    ID2D1SolidColorBrush,
 };
-use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_METRICS, 
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
-use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::core::{Result, w};
 use windows_numerics::Vector2;
 
 use crate::app::{self, Rgba, Theme};
@@ -156,9 +156,8 @@ impl D2dRenderer {
     /// Creates the device-independent half. No window involved.
     pub(super) fn new() -> Result<Self> {
         // SAFETY: plain COM factory calls; the generic picks the type.
-        let d2d = unsafe {
-            D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?
-        };
+        let d2d =
+            unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         // SAFETY: plain COM factory call; the generic picks the type.
         let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)? };
         let text_format = make_text_format(&dwrite, HEADER_FONT_SIZE)?;
@@ -233,7 +232,12 @@ impl D2dRenderer {
         };
         // Neutral seed colors; draw() recolors from the frame's theme
         // before anything is drawn, so what is set here is never seen.
-        let neutral = D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
+        let neutral = D2D1_COLOR_F {
+            r: 0.5,
+            g: 0.5,
+            b: 0.5,
+            a: 1.0,
+        };
         self.target = Some(Target {
             header: brush(neutral)?,
             body: brush(neutral)?,
@@ -271,9 +275,12 @@ impl D2dRenderer {
         let text_h = (height_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {
-            self.layout = Some(
-                self.dwrite.CreateTextLayout(&frame.header_text, &self.text_format, text_w, text_h)?,
-            );
+            self.layout = Some(self.dwrite.CreateTextLayout(
+                &frame.header_text,
+                &self.text_format,
+                text_w,
+                text_h,
+            )?);
             // The document: below the header, in the body's width. The
             // height is the body's; a longer document is clipped (and is
             // scrolling's problem, not layout's).
@@ -317,7 +324,9 @@ impl D2dRenderer {
     /// [`Self::recreate`] and retries once. The retained layout
     /// ([`Self::layout`]) is device-independent and survives all of this.
     pub(super) fn draw(&mut self, hwnd: HWND, frame: &Frame) -> Result<()> {
-        let Some(pixels) = client_px(hwnd)? else { return Ok(()) };
+        let Some(pixels) = client_px(hwnd)? else {
+            return Ok(());
+        };
         if self.target.is_none() {
             self.create_target(hwnd, pixels)?;
         }
@@ -325,8 +334,12 @@ impl D2dRenderer {
         // somehow missing, the honest answer is "nothing drawn", not a
         // panic on the UI thread. (The lint does not allow unwrap here,
         // and it is right: a panic in WndProc takes the process down.)
-        let Some(layout) = self.layout.as_ref() else { return Ok(()) };
-        let Some(target) = self.target.as_ref() else { return Ok(()) };
+        let Some(layout) = self.layout.as_ref() else {
+            return Ok(());
+        };
+        let Some(target) = self.target.as_ref() else {
+            return Ok(());
+        };
 
         // The client size in DIPs: everything below is in DIPs, and the
         // body and the status strip meet at this line.
@@ -360,7 +373,12 @@ impl D2dRenderer {
             target.rt.BeginDraw();
             target.rt.Clear(Some(&color(frame.theme.paper)));
             target.rt.FillRectangle(
-                &D2D_RECT_F { left: 0.0, top: 0.0, right: f32::MAX, bottom: HEADER_HEIGHT },
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: f32::MAX,
+                    bottom: HEADER_HEIGHT,
+                },
                 &target.header,
             );
             target.rt.FillRectangle(
@@ -373,7 +391,10 @@ impl D2dRenderer {
                 &target.body,
             );
             target.rt.DrawTextLayout(
-                Vector2 { x: MARGIN, y: HEADER_TOP },
+                Vector2 {
+                    x: MARGIN,
+                    y: HEADER_TOP,
+                },
                 layout,
                 &target.ink,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -392,9 +413,14 @@ impl D2dRenderer {
                     right: f32::MAX,
                     bottom: frame_height - STATUS_HEIGHT,
                 };
-                target.rt.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
+                target
+                    .rt
+                    .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
                 target.rt.DrawTextLayout(
-                    Vector2 { x: MARGIN, y: HEADER_HEIGHT + MARGIN },
+                    Vector2 {
+                        x: MARGIN,
+                        y: HEADER_HEIGHT + MARGIN,
+                    },
                     doc_layout,
                     &target.doc_ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -408,14 +434,24 @@ impl D2dRenderer {
             // edge is simply not drawn - a status bar never wraps.
             let strip_top = frame_height - STATUS_HEIGHT;
             target.rt.FillRectangle(
-                &D2D_RECT_F { left: 0.0, top: strip_top, right: f32::MAX, bottom: frame_height },
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: strip_top,
+                    right: f32::MAX,
+                    bottom: frame_height,
+                },
                 &target.header,
             );
             // The rule: a one-DIP line in the header's text colour, faded
             // by drawing it with the ink brush at the theme's header_text
             // - the same edge the header has against the body.
             target.rt.FillRectangle(
-                &D2D_RECT_F { left: 0.0, top: strip_top, right: f32::MAX, bottom: strip_top + 1.0 },
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: strip_top,
+                    right: f32::MAX,
+                    bottom: strip_top + 1.0,
+                },
                 &target.ink,
             );
             let mut x = MARGIN;
@@ -424,7 +460,10 @@ impl D2dRenderer {
                     break;
                 }
                 target.rt.DrawTextLayout(
-                    Vector2 { x, y: strip_top + (STATUS_HEIGHT - pane_h) / 2.0 },
+                    Vector2 {
+                        x,
+                        y: strip_top + (STATUS_HEIGHT - pane_h) / 2.0,
+                    },
                     pane,
                     &target.ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -472,7 +511,9 @@ impl D2dRenderer {
 
     /// Rebuilds the device-dependent half after device loss.
     pub(super) fn recreate(&mut self, hwnd: HWND) -> Result<()> {
-        let Some(pixels) = client_px(hwnd)? else { return Ok(()) };
+        let Some(pixels) = client_px(hwnd)? else {
+            return Ok(());
+        };
         self.target = None;
         self.create_target(hwnd, pixels)
     }
@@ -503,7 +544,10 @@ fn client_px(hwnd: HWND) -> Result<Option<D2D_SIZE_U>> {
     if w <= 0 || h <= 0 {
         return Ok(None);
     }
-    Ok(Some(D2D_SIZE_U { width: w as u32, height: h as u32 }))
+    Ok(Some(D2D_SIZE_U {
+        width: w as u32,
+        height: h as u32,
+    }))
 }
 
 #[cfg(test)]
@@ -529,7 +573,13 @@ mod tests {
     #[test]
     fn a_layout_is_built_without_a_target() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame { header_text: "hello".encode_utf16().collect(), last_click: None, doc_text: Vec::new(), status: Vec::new(), theme: app::LIGHT };
+        let f = Frame {
+            header_text: "hello".encode_utf16().collect(),
+            last_click: None,
+            doc_text: Vec::new(),
+            status: Vec::new(),
+            theme: app::LIGHT,
+        };
         r.layout(&f, 300.0, 300.0).expect("layout");
         assert!(r.layout.is_some());
     }
@@ -552,6 +602,9 @@ mod tests {
         // SAFETY: out-pointer to an initialized local.
         let _ = unsafe { layout.GetMetrics(&mut metrics) };
         assert!(metrics.width > 0.0);
-        assert!(metrics.height > HEADER_FONT_SIZE, "wrapped to more than one line");
+        assert!(
+            metrics.height > HEADER_FONT_SIZE,
+            "wrapped to more than one line"
+        );
     }
 }

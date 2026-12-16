@@ -24,12 +24,12 @@
 
 use std::path::PathBuf;
 
-use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::core::{PCWSTR, PWSTR};
 
 /// Which common dialog to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,9 +46,15 @@ const MAX_PATH_UNITS: usize = 32 * 1024;
 
 /// Shows the dialog. `current` pre-fills the file box (Save) and sets the
 /// starting directory; `None` starts wherever the user last was.
-pub(super) fn choose(hwnd: HWND, which: Which, current: Option<&std::path::Path>) -> Option<PathBuf> {
+pub(super) fn choose(
+    hwnd: HWND,
+    which: Which,
+    current: Option<&std::path::Path>,
+) -> Option<PathBuf> {
     // The filter: pairs of (description, pattern), double-null terminated.
-    let filter: Vec<u16> = "Text files\0*.txt\0All files\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = "Text files\0*.txt\0All files\0*.*\0\0"
+        .encode_utf16()
+        .collect();
 
     // The file box: pre-filled with the current name, if any.
     let mut file = vec![0u16; MAX_PATH_UNITS];

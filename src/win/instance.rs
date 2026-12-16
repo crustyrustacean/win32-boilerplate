@@ -40,13 +40,13 @@
 // compiler finds it; memory does not.
 // ---------------------------------------------------------------------------
 
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SendMessageW, SetForegroundWindow, WM_COPYDATA,
 };
+use windows::core::{PCWSTR, w};
 
 /// Whether this process is the one that runs the window.
 pub enum Claim {

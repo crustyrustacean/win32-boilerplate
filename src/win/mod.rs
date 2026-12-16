@@ -32,20 +32,21 @@ mod message;
 mod paint;
 mod theme;
 
-use windows::core::{HSTRING, Result};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetMessageW, LoadCursorW, RegisterClassExW, ShowWindow,
-    TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WNDCLASSEXW, WNDCLASS_STYLES,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DispatchMessageW, GetMessageW,
+    IDC_ARROW, LoadCursorW, MSG, RegisterClassExW, SW_SHOW, ShowWindow, TranslateAcceleratorW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASS_STYLES, WNDCLASSEXW,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+};
+use windows::core::{HSTRING, Result};
 
 use crate::app::{self, AppState};
 use airlock::{WindowBundle, bundle};
@@ -71,7 +72,13 @@ pub fn smoke_get(url: &str) -> std::result::Result<String, String> {
 /// One window per call, and the call does not return while it lives. To
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
-pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option<std::path::PathBuf>) -> Result<()> {
+pub fn run(
+    title: &str,
+    width: i32,
+    height: i32,
+    state: AppState,
+    launch: Option<std::path::PathBuf>,
+) -> Result<()> {
     // One app, one window (win/instance.rs). If another instance is
     // already running, this process hands it the launch path and exits
     // without ever making a window. The mutex is held by the `first`
@@ -215,9 +222,20 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
         // Through the checked door, like every other access ([PAIN] #33).
         bundle(hwnd).with(|s| s.dpi = dpi);
         let scale = dpi as f32 / 96.0;
-        let (w, h) = ((width as f32 * scale) as i32, (height as f32 * scale) as i32);
+        let (w, h) = (
+            (width as f32 * scale) as i32,
+            (height as f32 * scale) as i32,
+        );
         // SAFETY: plain Win32 call.
-        let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
 
         // The title bar follows the palette before the window is shown, so
         // the chrome never flashes light.
@@ -226,7 +244,9 @@ pub fn run(title: &str, width: i32, height: i32, state: AppState, launch: Option
         // and was parked by WM_NCCREATE during CreateWindowExW; attach
         // through it so the owner and the attached bar stay one object.
         // Through the checked door, like every other access ([PAIN] #33).
-        bundle(hwnd).with_bundle(|b| b.menu.attach(hwnd)).unwrap_or(Ok(()))?;
+        bundle(hwnd)
+            .with_bundle(|b| b.menu.attach(hwnd))
+            .unwrap_or(Ok(()))?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
 

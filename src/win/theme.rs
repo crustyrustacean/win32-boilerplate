@@ -24,20 +24,19 @@
 // The read is the ordinary choreography ([PAIN] #4's territory):
 // RegGetValueW with RRF_RT_REG_DWORD, out-pointers sized before the call.
 
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON};
-use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+use windows::core::PCWSTR;
 
 use crate::app::ThemeChoice;
 
 /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`.
 /// [PAIN] #14: this path IS the supported API for the light/dark choice.
-const PERSONALIZE: PCWSTR = windows::core::w!(
-    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
-);
+const PERSONALIZE: PCWSTR =
+    windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 
 /// Reads the user's theme-related settings. Defaults to light on ANY
 /// failure: the API can fail (old Windows, stripped key) and the fallback
@@ -51,7 +50,11 @@ pub fn read() -> ThemeChoice {
     // settings - they chose those colors for a reason. Read them while
     // HC is on; `None` otherwise (and the app uses its own palettes).
     let system = high_contrast.then(system_palette);
-    ThemeChoice { dark, high_contrast, system }
+    ThemeChoice {
+        dark,
+        high_contrast,
+        system,
+    }
 }
 
 /// The user's High Contrast colors, mapped onto the app's palette.
@@ -65,12 +68,17 @@ pub fn read() -> ThemeChoice {
 fn system_palette() -> crate::app::Theme {
     use crate::app::{Rgba, Theme};
     use windows::Win32::Graphics::Gdi::{
-        GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+        COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
     };
     let rgba = |index| {
         // SAFETY: plain Win32 call; cannot fail (returns a color for any index).
         let c = unsafe { GetSysColor(index) };
-        Rgba((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8, 255)
+        Rgba(
+            (c & 0xFF) as u8,
+            ((c >> 8) & 0xFF) as u8,
+            ((c >> 16) & 0xFF) as u8,
+            255,
+        )
     };
     Theme {
         paper: rgba(COLOR_WINDOW),

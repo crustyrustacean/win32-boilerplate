@@ -29,17 +29,16 @@
 // blocking GET would freeze the window for the whole round trip - the
 // thing the bridge exists to prevent.
 
-use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_STATUS_CODE,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetTimeouts,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
 };
-
+use windows::core::{PCWSTR, PWSTR, w};
 
 /// An owned WinHTTP handle. WinHttpCloseHandle runs on drop, once.
 struct AutoHttp(*mut core::ffi::c_void);
@@ -164,8 +163,16 @@ fn split_url(url: &str) -> std::result::Result<Parts, HttpError> {
     let authority = &rest[..end];
     // The tail keeps its query; a bare '?' needs a root path in front.
     let tail: String = rest[end..].chars().take_while(|&c| c != '#').collect();
-    let tail = if tail.starts_with('?') { format!("/{tail}") } else { tail };
-    let tail = if tail.is_empty() { "/".to_owned() } else { tail };
+    let tail = if tail.starts_with('?') {
+        format!("/{tail}")
+    } else {
+        tail
+    };
+    let tail = if tail.is_empty() {
+        "/".to_owned()
+    } else {
+        tail
+    };
     // Host, optionally with :port. No userinfo: not for a starter. A colon
     // that does not introduce a port is a bad URL, not part of the host.
     let (host, port) = match authority.rsplit_once(':') {
@@ -182,7 +189,12 @@ fn split_url(url: &str) -> std::result::Result<Parts, HttpError> {
     if host.is_empty() {
         return Err(bad_url(url));
     }
-    Ok(Parts { secure, host, port, path: tail })
+    Ok(Parts {
+        secure,
+        host,
+        port,
+        path: tail,
+    })
 }
 
 fn bad_url(url: &str) -> HttpError {
@@ -202,7 +214,13 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
     // `checked`, and every handle is owned by an AutoHttp.
     unsafe {
         let session = checked(
-            WinHttpOpen(w!("win32-boilerplate"), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, None, None, 0),
+            WinHttpOpen(
+                w!("win32-boilerplate"),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                None,
+                None,
+                0,
+            ),
             "open",
         )?;
         // [PAIN] #45: WinHTTP's defaults are long - a minute to resolve,
@@ -215,9 +233,21 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
             WinHttpConnect(session.0, PCWSTR::from_raw(host.as_ptr()), parts.port, 0),
             "connect",
         )?;
-        let flags = if parts.secure { WINHTTP_FLAG_SECURE } else { Default::default() };
+        let flags = if parts.secure {
+            WINHTTP_FLAG_SECURE
+        } else {
+            Default::default()
+        };
         let request = checked(
-            WinHttpOpenRequest(connect.0, w!("GET"), PCWSTR::from_raw(path.as_ptr()), None, None, std::ptr::null(), flags),
+            WinHttpOpenRequest(
+                connect.0,
+                w!("GET"),
+                PCWSTR::from_raw(path.as_ptr()),
+                None,
+                None,
+                std::ptr::null(),
+                flags,
+            ),
             "open request",
         )?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(os_error)?;
@@ -248,7 +278,8 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
             Some(buf.as_mut_ptr().cast()),
             &mut size,
             std::ptr::null_mut(),
-        ).map_err(os_error)?;
+        )
+        .map_err(os_error)?;
         let len = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
         let status: u32 = String::from_utf16_lossy(&buf[..len])
             .trim()
@@ -272,7 +303,13 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
             let start = body.len();
             body.resize(start + available as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(request.0, body.as_mut_ptr().add(start).cast(), available, &mut read).map_err(os_error)?;
+            WinHttpReadData(
+                request.0,
+                body.as_mut_ptr().add(start).cast(),
+                available,
+                &mut read,
+            )
+            .map_err(os_error)?;
             body.truncate(start + read as usize);
         }
         drop(request);
@@ -284,7 +321,6 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
         String::from_utf8(body).map_err(|_| HttpError::NotUtf8)
     }
 }
-
 
 #[cfg(test)]
 // Tests unwrap: that is what tests are for.
@@ -360,15 +396,25 @@ mod error_tests {
     fn the_words_are_specific() {
         assert_eq!(HttpError::Status(404).to_string(), "HTTP 404");
         assert_eq!(HttpError::NotUtf8.to_string(), "the body is not UTF-8 text");
-        assert!(HttpError::BadUrl("nope".into()).to_string().contains("nope"));
-        assert_eq!(HttpError::TooLarge(8 * 1024 * 1024).to_string(), "the body is larger than 8 MB");
+        assert!(
+            HttpError::BadUrl("nope".into())
+                .to_string()
+                .contains("nope")
+        );
+        assert_eq!(
+            HttpError::TooLarge(8 * 1024 * 1024).to_string(),
+            "the body is larger than 8 MB"
+        );
     }
 
     #[test]
     fn the_os_supplies_its_own_words_when_it_has_them() {
         // 5 = ERROR_ACCESS_DENIED: the system has words for it.
         let known = HttpError::Os(5).to_string();
-        assert!(!known.contains("error 5"), "should be the OS's words, got: {known}");
+        assert!(
+            !known.contains("error 5"),
+            "should be the OS's words, got: {known}"
+        );
         // 999999: nothing to say, so the number.
         let unknown = HttpError::Os(999_999).to_string();
         assert!(unknown.contains("999999"), "{unknown}");
@@ -377,6 +423,9 @@ mod error_tests {
         // words for them: they take the number form. Still words, still
         // no HRESULT - which is the point of the type.
         let winhttp = HttpError::Os(12029).to_string();
-        assert!(winhttp.contains("12029") && !winhttp.contains("0x"), "{winhttp}");
+        assert!(
+            winhttp.contains("12029") && !winhttp.contains("0x"),
+            "{winhttp}"
+        );
     }
 }

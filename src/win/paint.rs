@@ -12,13 +12,13 @@
 // The renderer (win/d2d.rs) owns HOW; this module owns the ORDER, and the
 // order is the contract ([PAIN] #12 - see d2d.rs).
 
-use windows::core::Result;
 use windows::Win32::Foundation::HWND;
+use windows::core::Result;
 
 use super::d2d::{self, D2dRenderer};
 
 // The snapshot lives with the renderer's types; the airlock calls it.
-pub(super) use d2d::{frame, Frame};
+pub(super) use d2d::{Frame, frame};
 
 /// Lays out the frame. The layout is retained by the renderer — it is the
 /// upgrade surface for caret and selection queries (see [`super::d2d`]).
