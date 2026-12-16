@@ -208,6 +208,18 @@ function Scenario-LaunchPathAndSingleInstance {
   }
 }
 
+function Scenario-IdleIsIdle {
+  "an idle window paints nothing (no WM_PAINT storm)"
+  $h = Start-App
+  Start-Sleep -Milliseconds 800                 # let the first paint and any title settle
+  $p.Refresh(); $t0 = $p.TotalProcessorTime.TotalMilliseconds
+  Start-Sleep -Milliseconds 2000
+  $p.Refresh(); $cpu = $p.TotalProcessorTime.TotalMilliseconds - $t0
+  # A storming WM_PAINT loop is ~90 frames/s of D2D work: hundreds of ms
+  # over 2 s. An idle app wakes for nothing: a few ms at most.
+  Check "idle CPU under 2 s is negligible" ($cpu -lt 60) ("used $([Math]::Round($cpu)) ms of CPU while idle")
+  Stop-App
+}
 function Scenario-CleanClose {
   "clean document closes without a prompt"
   $h = Start-App
@@ -255,6 +267,7 @@ try {
   Scenario-AboutAndHelp
   Scenario-LaunchPathAndSingleInstance
   Scenario-ClickMarker
+  Scenario-IdleIsIdle
   Scenario-CleanClose
 } catch {
   "  FAIL  harness error: $_"

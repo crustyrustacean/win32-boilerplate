@@ -32,7 +32,7 @@
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage, SetWindowLongPtrW,
@@ -173,11 +173,12 @@ pub(super) unsafe extern "system" fn wndproc(
         // A handler error is logged, then given the default handling.
         Err(e) => {
             eprintln!("wndproc error in msg {msg:#x}: {e}");
-            // Repaint failures leave a stale frame; ask for another.
-            if msg == WM_PAINT {
-                // SAFETY: plain Win32 call.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            }
+            // For WM_PAINT, DefWindowProcW validates the region, which is
+            // what stops a persistent failure from becoming a storm. The
+            // device-loss retry is paint.rs's, same frame; a persistent
+            // failure here is logged and the window stays as last drawn.
+            // (This used to InvalidateRect first - a re-request that
+            // DefWindowProc then validated away, i.e. nothing.)
             // SAFETY: plain Win32 call.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -209,10 +210,14 @@ unsafe fn dispatch(
                 });
                 drawn.unwrap_or(Ok(()))?;
             } else {
-                // No bundle yet. The region is still validated, or WM_PAINT
-                // repeats forever ([PAIN] #12).
+                // No bundle yet (before WM_NCCREATE parked one, or after
+                // WM_NCDESTROY freed it). The region must still be
+                // VALIDATED, or WM_PAINT repeats forever ([PAIN] #12).
+                // [PAIN] #37: this said InvalidateRect - the exact
+                // opposite - with a comment describing ValidateRect, from
+                // the D2D swap until the audit.
                 // SAFETY: plain Win32 call.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                let _ = unsafe { ValidateRect(Some(hwnd), None) };
             }
             Ok(LRESULT(0))
         }
