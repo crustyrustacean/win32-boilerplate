@@ -32,6 +32,7 @@ public class S {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
@@ -208,6 +209,42 @@ function Scenario-LaunchPathAndSingleInstance {
   }
 }
 
+# Types `path` into a Save As dialog's file-name box and presses Enter.
+# The box is the dialog's first Edit (ComboBoxEx32 > ComboBox > Edit).
+function Save-As($d, $path) {
+  $cb = [S]::FindWindowEx($d, [IntPtr]::Zero, "ComboBoxEx32", $null)
+  $c2 = [S]::FindWindowEx($cb, [IntPtr]::Zero, "ComboBox", $null)
+  $ed = [S]::FindWindowEx($c2, [IntPtr]::Zero, "Edit", $null)
+  [S]::SetForegroundWindow($d) | Out-Null; Start-Sleep -Milliseconds 200
+  Add-Type -AssemblyName System.Windows.Forms
+  [System.Windows.Forms.SendKeys]::SendWait($path); Start-Sleep -Milliseconds 200
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+}
+function Scenario-LayoutDoesNotLeak {
+  "New forgets the previous file's BOM and line endings (issue #10)"
+  $src = Join-Path $env:TEMP "smoke_bom.txt"
+  $dst = Join-Path $env:TEMP "smoke_new.txt"
+  [System.IO.File]::WriteAllBytes($src, [byte[]](0xEF,0xBB,0xBF) + [System.Text.Encoding]::UTF8.GetBytes("one`r`n"))
+  Remove-Item $dst -ErrorAction SilentlyContinue
+  $h = Start-AppWith "`"$src`""
+  $null = Wait-Title $h "smoke_bom.txt"
+  Cmd $h 1                                   # New (clean: no prompt)
+  Start-Sleep -Milliseconds 400
+  Cmd $h 3                                   # Save -> Save As (unnamed)
+  $d = Wait-Dialog "Save As"
+  Check "Save As appeared" ($d -ne [IntPtr]::Zero) "no dialog"
+  if ($d -ne [IntPtr]::Zero) {
+    Save-As $d $dst
+    Start-Sleep -Milliseconds 900
+    if (Test-Path $dst) {
+      $b = [System.IO.File]::ReadAllBytes($dst)
+      $bom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
+      Check "the new file has no leaked BOM" (-not $bom) ("$($b.Length) bytes, BOM=$bom - the old file's BOM leaked")
+    } else { Check "the new file was written" $false "Save As did not produce $dst" }
+  }
+  Remove-Item $src, $dst -ErrorAction SilentlyContinue
+  Stop-App
+}
 function Scenario-IdleIsIdle {
   "an idle window paints nothing (no WM_PAINT storm)"
   $h = Start-App
@@ -267,6 +304,7 @@ try {
   Scenario-AboutAndHelp
   Scenario-LaunchPathAndSingleInstance
   Scenario-ClickMarker
+  Scenario-LayoutDoesNotLeak
   Scenario-IdleIsIdle
   Scenario-CleanClose
 } catch {

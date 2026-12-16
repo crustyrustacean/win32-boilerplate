@@ -375,7 +375,12 @@ unsafe fn dispatch(
                     // NOT a match guard: a false guard falls through to the
                     // next arm, which would run New anyway. [PAIN] #28.
                     if may_discard(hwnd, app::Pending::New) {
-                        let effect = bundle(hwnd).with(|s| app::handle_command(s, Command::New));
+                        // A new document is a new FILE-to-be: the Windows
+                        // convention, whatever the last file looked like.
+                        let effect = bundle(hwnd).with_bundle(|b| {
+                            b.file_layout = file::Layout::NEW;
+                            app::handle_command(&mut b.state, Command::New)
+                        });
                         act(hwnd, effect.unwrap_or(Effect::Nothing));
                     }
                 }
@@ -404,15 +409,25 @@ unsafe fn dispatch(
             // result in lParam; taken exactly once, here.
             if let Some(result) = unsafe { bridge::take(lparam) } {
                 let url = app::EXAMPLE_URL.to_owned();
-                let effect = bundle(hwnd).with(|s| match result {
-                    Ok(body) => app::handle_fetch_done(s, body),
-                    Err(e) => app::handle_fetch_failed(
-                        s,
-                        app::describe(&app::Incident::FetchFailed { url, reason: e.to_string() }),
-                    ),
-                });
-                if let Some(effect) = effect {
-                    act(hwnd, effect);
+                match result {
+                    Ok(body) => {
+                        // The body is a new document that came from no
+                        // file: the Windows convention, and NOT the last
+                        // file's layout ([PAIN] #40).
+                        bundle(hwnd).with(app::handle_fetch_done).unwrap_or(Effect::Nothing);
+                        act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
+                    }
+                    Err(e) => {
+                        let effect = bundle(hwnd).with(|s| {
+                            app::handle_fetch_failed(
+                                s,
+                                app::describe(&app::Incident::FetchFailed { url, reason: e.to_string() }),
+                            )
+                        });
+                        if let Some(effect) = effect {
+                            act(hwnd, effect);
+                        }
+                    }
                 }
             }
             Ok(LRESULT(0))
@@ -549,6 +564,30 @@ pub(super) fn open_at_launch(hwnd: HWND, path: std::path::PathBuf) {
     }
 }
 
+/// THE door through which text becomes the document. Every path that
+/// replaces the document - open, New, a fetched body - goes through
+/// here, so the floor's record of how the file was laid out
+/// (`file_layout`) can never be left over from the previous document.
+///
+/// [PAIN] #40: it used to be set on open and nowhere else. New or Fetch
+/// left the OLD file's line endings and BOM in place, so "New, type
+/// nothing, Save As" wrote the new file in the previous file's layout -
+/// a BOM on a file that never had one, CRLF on a file that never had
+/// them. Nothing showed it until the bytes were compared.
+///
+/// `layout` is `Layout::NEW` for a document that did not come from a
+/// file; the caller decides, because the caller knows where it came from.
+fn install_document(hwnd: HWND, text: String, path: Option<std::path::PathBuf>, layout: file::Layout) -> Effect {
+    let effect = bundle(hwnd).with_bundle(|b| {
+        b.file_layout = layout;
+        match path {
+            Some(path) => app::handle_load(&mut b.state, text, path),
+            None => app::handle_replace(&mut b.state, text),
+        }
+    });
+    effect.unwrap_or(Effect::Nothing)
+}
+
 /// Opens a specific file: the dialog path above, a launch argument, or a
 /// handoff from a second instance. Reads it (the floor), hands the app
 /// owned data. Same error wording as every other open.
@@ -560,14 +599,8 @@ fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effe
             return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed { path, kind })));
         }
     };
-    // The text goes to the app; how it was laid out stays with the floor.
-    // One fetch, one closure, no pump in between.
     let file::Text { text, layout } = file;
-    let effect = bundle(hwnd).with_bundle(|b| {
-        b.file_layout = layout;
-        app::handle_load(&mut b.state, text, path)
-    });
-    Ok(effect.unwrap_or(Effect::Nothing))
+    Ok(install_document(hwnd, text, Some(path), layout))
 }
 
 /// File > Save: ask for a name if the document has none, write it, tell
@@ -594,11 +627,8 @@ fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     if let Err(kind) = file::write(&path, &doc) {
         return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed { path, kind })));
     }
-    // Remember the path too, so the next Save does not ask again.
-    let effect = bundle(hwnd).with(|s| {
-        s.doc.path = Some(path);
-        app::handle_save_done(s)
-    });
+    // The app remembers the path, so the next Save does not ask again.
+    let effect = bundle(hwnd).with(|s| app::handle_save_done(s, path));
     Ok(effect.unwrap_or(Effect::Nothing))
 }
 

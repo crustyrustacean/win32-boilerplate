@@ -362,18 +362,20 @@ pub fn handle_fetch(s: &mut AppState) -> Effect {
     Effect::Fetch(EXAMPLE_URL.to_owned())
 }
 
-/// A fetch began: the floor has started the worker. The UI shows that
-/// work is in flight.
-pub fn handle_fetch_started(s: &mut AppState) -> Effect {
-    s.fetching = true;
+/// The fetch finished. The body is installed as the document by the
+/// floor through the same door as every other replacement (see
+/// `handle_replace`); this only ends the "fetching" state.
+pub fn handle_fetch_done(s: &mut AppState) -> Effect {
+    s.fetching = false;
     Effect::Repaint
 }
 
-/// The fetch finished; `body` is what came back. The app decides what it
-/// means: here, it is the document's new text.
-pub fn handle_fetch_done(s: &mut AppState, body: String) -> Effect {
-    s.fetching = false;
-    s.doc = Doc { text: body, path: None, dirty: true };
+/// A document that came from no file - a fetched body - with no path,
+/// and dirty (it exists nowhere on disk). New is NOT this: New is
+/// `handle_command(Command::New)`, which yields the clean, empty
+/// default document (a fresh window must not ask "save changes?").
+pub fn handle_replace(s: &mut AppState, text: String) -> Effect {
+    s.doc = Doc { text, path: None, dirty: true };
     Effect::Repaint
 }
 
@@ -800,8 +802,12 @@ pub fn handle_load(s: &mut AppState, text: String, path: std::path::PathBuf) -> 
     Effect::Repaint
 }
 
-/// The floor wrote the file: the document is now clean.
-pub fn handle_save_done(s: &mut AppState) -> Effect {
+/// The floor wrote the file at `path`: the document is clean, and the
+/// path is remembered so the next Save does not ask again. The path
+/// comes in here rather than being poked into the state by the floor -
+/// every mutation of `AppState` is an app function (\[PAIN\] #41).
+pub fn handle_save_done(s: &mut AppState, path: std::path::PathBuf) -> Effect {
+    s.doc.path = Some(path);
     s.doc.dirty = false;
     Effect::Repaint
 }
@@ -886,9 +892,10 @@ c".to_owned();
         s.doc.dirty = true;
         assert_eq!(title_text(&s), "Untitled*");
 
-        // Saved: the star goes.
-        assert_eq!(handle_save_done(&mut s), Effect::Repaint);
+        // Saved: the star goes, and the path is remembered by the app.
+        assert_eq!(handle_save_done(&mut s, "saved.txt".into()), Effect::Repaint);
         assert!(!s.doc.dirty);
+        assert_eq!(s.doc.path.as_deref(), Some(std::path::Path::new("saved.txt")));
 
         // Named: the file's name.
         let path = std::path::PathBuf::from("notes.txt");
@@ -1024,15 +1031,33 @@ c".to_owned();
     }
 
     #[test]
+    fn a_new_document_is_empty_and_replaces_the_old() {
+        let mut s = AppState::default();
+        handle_load(&mut s, "old".into(), "old.txt".into());
+        assert_eq!(handle_command(&mut s, Command::New), Effect::Repaint);
+        assert_eq!(s.doc.text, "");
+        assert!(!s.doc.is_named(), "New forgets the old path");
+        assert!(!s.doc.dirty, "an empty new document is not dirty");
+        // and a FETCHED body: no path, and dirty.
+        assert_eq!(handle_replace(&mut s, "body".into()), Effect::Repaint);
+        assert_eq!(s.doc.text, "body");
+        assert!(!s.doc.is_named());
+        assert!(s.doc.dirty);
+    }
+
+    #[test]
     fn a_fetch_lifecycle_is_pure_state() {
         let mut s = AppState::default();
         assert!(!s.fetching);
-        assert_eq!(handle_fetch_started(&mut s), Effect::Repaint);
+        assert_eq!(handle_fetch(&mut s), Effect::Fetch(EXAMPLE_URL.to_owned()));
         assert!(s.fetching);
         assert!(title_text(&s).contains("(fetching...)"));
 
-        assert_eq!(handle_fetch_done(&mut s, "hello".into()), Effect::Repaint);
+        // The floor ends the fetch, then installs the body through the
+        // same door as every other replacement.
+        assert_eq!(handle_fetch_done(&mut s), Effect::Repaint);
         assert!(!s.fetching);
+        assert_eq!(handle_replace(&mut s, "hello".into()), Effect::Repaint);
         assert_eq!(s.doc.text, "hello");
         assert!(s.doc.dirty, "a fetched document is unsaved");
         assert!(!s.doc.is_named());
