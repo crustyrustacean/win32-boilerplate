@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
 // SUB-SYSTEM: message boxes (the floor's half of the error sub-system)
 //
-// The app words every message the user reads (app.rs: AppError); this
+// The app words every message the user reads (app.rs: Notice); this
 // module only shows it. It owns exactly one Win32 call and one landmine.
 //
 // PUBLIC API
-//   show(hwnd, &AppError)            -> ()            acknowledge an error
-//   ask(hwnd, &AppError)             -> Answer         a question needs an
+//   show(hwnd, &Notice)              -> ()            acknowledge a notice
+//   ask(hwnd, &Notice)               -> Answer         a question needs an
 //                                                     answer; Answer is
 //                                                     plain data the app
 //                                                     interprets (Yes / No /
@@ -16,7 +16,7 @@
 // The landmine ([PAIN] #21): MessageBoxW RUNS A MESSAGE LOOP. While the
 // box is up, WndProc keeps receiving messages - the menu works, clicks
 // arrive, WM_PAINT runs - so nothing may borrow the app state across it.
-// Everything here is owned data by construction: the AppError is passed by
+// Everything here is owned data by construction: the Notice is passed by
 // reference and copied into HSTRINGs before the call, and Answer is a
 // plain enum returned by value.
 // ---------------------------------------------------------------------------
@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_OK, MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_STYLE,
 };
 
-use crate::app::{AppError, Question, Severity};
+use crate::app::{Notice, Question, Severity};
 
 /// What the user answered, as plain data. The app decides what it means
 /// (app.rs: handle_consent) - the floor only reports which button.
@@ -42,15 +42,15 @@ pub(super) enum Answer {
 }
 
 /// Shows the message; one button, so the answer is not interesting.
-pub(super) fn show(hwnd: HWND, error: &AppError) {
+pub(super) fn show(hwnd: HWND, notice: &Notice) {
     // SAFETY: plain Win32 call; the strings live for the call, and the
     // box pumps messages - but nothing is borrowed across it ([PAIN] #21).
     let _ = unsafe {
         MessageBoxW(
             Some(hwnd),
-            &HSTRING::from(error.message.as_str()),
-            &HSTRING::from(error.title.as_str()),
-            style(error.severity, None),
+            &HSTRING::from(notice.message.as_str()),
+            &HSTRING::from(notice.title.as_str()),
+            style(notice.severity, None),
         )
     };
 }
@@ -58,15 +58,15 @@ pub(super) fn show(hwnd: HWND, error: &AppError) {
 /// Asks, and reports which button. [PAIN] #21 applies here too: the box
 /// pumps, and a second request arriving while it is up is the app's
 /// problem to refuse (app.rs: `pending`).
-pub(super) fn ask(hwnd: HWND, error: &AppError) -> Answer {
-    let question = error.question.unwrap_or(Question::YesNo);
+pub(super) fn ask(hwnd: HWND, notice: &Notice) -> Answer {
+    let question = notice.question.unwrap_or(Question::YesNo);
     // SAFETY: as above.
     let answer = unsafe {
         MessageBoxW(
             Some(hwnd),
-            &HSTRING::from(error.message.as_str()),
-            &HSTRING::from(error.title.as_str()),
-            style(error.severity, Some(question)),
+            &HSTRING::from(notice.message.as_str()),
+            &HSTRING::from(notice.title.as_str()),
+            style(notice.severity, Some(question)),
         )
     };
     match answer {

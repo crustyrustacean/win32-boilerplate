@@ -21,7 +21,7 @@
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
 // - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
-// - [`Incident`], [`describe`], [`AppError`], [`Severity`]  errors: what went
+// - [`Incident`], [`describe`], [`Notice`], [`Severity`]  errors: what went
 //   wrong, as data, and the pure rule that words it for the user
 // - [`handle_fetch_started`], [`handle_fetch_done`], [`handle_fetch_failed`]
 //   networking: a fetch's lifecycle, as pure rules
@@ -156,19 +156,17 @@ pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
 
 /// What the About box says. The version is read from `Cargo.toml` at
 /// compile time (`env!`), so it cannot drift from the real one.
-pub fn about() -> AppError {
-    AppError {
-        title: format!("About {}", APP_NAME),
-        message: format!(
+pub fn about() -> Notice {
+    Notice::info(
+        &format!("About {}", APP_NAME),
+        format!(
             "{} {}
 
 A Win32 starter in Rust: Direct2D and DirectWrite on the windowing floor, and a windowless app layer above it.",
             APP_NAME,
             env!("CARGO_PKG_VERSION"),
         ),
-        severity: Severity::Info,
-        question: None,
-    }
+    )
 }
 
 /// The app's name, from `Cargo.toml` at compile time.
@@ -200,10 +198,10 @@ pub fn command(id: u16) -> Option<Command> {
 //
 // The floor never words an error. It classifies the failure into an
 // `Incident` - plain data; no std::io::Error crosses - and `describe`
-// turns that into an `AppError`, a pure function with tests.
+// turns that into a `Notice`, a pure function with tests.
 // ---------------------------------------------------------------------------
 
-/// How serious an [`AppError`] is. The app picks the severity; the floor
+/// How serious a [`Notice`] is. The app picks the severity; the floor
 /// picks the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -218,10 +216,15 @@ pub enum Severity {
 }
 
 /// A message for the user, as data: everything the floor needs to show a
-/// dialog, and nothing that names a window.
+/// dialog, and nothing that names a window. One type for every message
+/// the app words - a failure, a question, a piece of information - with
+/// [`Severity`] saying which; the name is deliberately neutral, because
+/// an error report and the About box are the same kind of thing here: a
+/// notice the app words and the floor only shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppError {
-    /// The dialog's title: the operation that failed ("Open").
+pub struct Notice {
+    /// The dialog's title: the operation that failed ("Open"), or the
+    /// subject ("About win32-boilerplate").
     pub title: String,
     /// What happened, in the user's terms.
     pub message: String,
@@ -243,10 +246,25 @@ pub enum Question {
     YesNoCancel,
 }
 
-impl AppError {
+impl Notice {
     /// An error, which only acknowledges.
     pub fn error(title: &str, message: String) -> Self {
-        Self { title: title.to_owned(), message, severity: Severity::Error, question: None }
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Error,
+            question: None,
+        }
+    }
+
+    /// Information, which only acknowledges: the About box.
+    pub fn info(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Info,
+            question: None,
+        }
     }
 }
 
@@ -291,12 +309,12 @@ pub enum Incident {
 /// This is where the user-facing text lives, so it is where a test can
 /// read it. The floor's `execute` renders the result; it never invents a
 /// word.
-pub fn describe(incident: &Incident) -> AppError {
+pub fn describe(incident: &Incident) -> Notice {
     if let Incident::FetchFailed { url, reason } = incident {
-        return AppError::error("Fetch", format!("Could not fetch {url}: {reason}."));
+        return Notice::error("Fetch", format!("Could not fetch {url}: {reason}."));
     }
     if let Incident::UnsavedChanges { name } = incident {
-        return AppError {
+        return Notice {
             title: "Unsaved changes".to_owned(),
             message: format!("Save changes to {name}?"),
             severity: Severity::Question,
@@ -318,7 +336,7 @@ pub fn describe(incident: &Incident) -> AppError {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
     let writing = matches!(incident, Incident::SaveFailed { .. });
-    AppError::error(title, format!("Could not {verb} {name}: {}.", reason_for(kind, writing)))
+    Notice::error(title, format!("Could not {verb} {name}: {}.", reason_for(kind, writing)))
 }
 
 /// The reason in the user's terms. `writing` selects the phrasing when one
@@ -380,9 +398,9 @@ pub fn handle_replace(s: &mut AppState, text: String) -> Effect {
 }
 
 /// The fetch failed; `error` is already worded for the user.
-pub fn handle_fetch_failed(s: &mut AppState, error: AppError) -> Effect {
+pub fn handle_fetch_failed(s: &mut AppState, notice: Notice) -> Effect {
     s.fetching = false;
-    Effect::Report(error)
+    Effect::Report(notice)
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +600,7 @@ pub enum Effect {
     Repaint,
     /// Show an error to the user. Owned data by construction (\[PAIN\] #21:
     /// the box pumps messages, so nothing may be borrowed across it).
-    Report(AppError),
+    Report(Notice),
     /// Fetch a URL off the UI thread. The floor runs it on a worker and
     /// posts the result back as a message, which becomes a call to
     /// [`handle_fetch_done`] or [`handle_fetch_failed`]. Owned: the URL
@@ -705,7 +723,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
         Command::Fetch => handle_fetch(s),
         Command::Open | Command::Save | Command::Exit => Effect::Nothing,
         // The box is platform work; the WORDS are the app's, as an owned
-        // AppError ([PAIN] #21, handled by construction, as ever).
+        // Notice ([PAIN] #21, handled by construction, as ever).
         Command::About => Effect::Report(about()),
     }
 }
@@ -746,7 +764,7 @@ pub enum Verdict {
     /// Not now: a question is already pending.
     Refused,
     /// Ask this first, then report the answer with [`handle_consent`].
-    Ask(AppError),
+    Ask(Notice),
 }
 
 /// The user answered the unsaved-changes question. Pure: the floor only
@@ -993,6 +1011,22 @@ c".to_owned();
         }
         // One past the end is not a command either.
         assert_eq!(command(MENUS.iter().map(|m| m.items.len()).sum::<usize>() as u16 + 1), None);
+    }
+
+    /// The two constructors are the two severities that only acknowledge:
+    /// `error` is a failure, `info` is the About box. Same shape, one field
+    /// apart - which is the whole reason one type carries both.
+    #[test]
+    fn notice_constructors_differ_only_in_severity() {
+        let error = Notice::error("Open", "Could not open x.".to_owned());
+        let info = Notice::info("About", "Some information.".to_owned());
+        assert_eq!(error.severity, Severity::Error);
+        assert_eq!(info.severity, Severity::Info);
+        assert_eq!(error.question, None);
+        assert_eq!(info.question, None);
+        assert_eq!(error.title, "Open");
+        assert_eq!(info.title, "About");
+        assert_eq!(info.message, "Some information.");
     }
 
     #[test]

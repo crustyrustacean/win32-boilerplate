@@ -284,8 +284,8 @@ into the message.**
 ```
 floor: file::read fails  (io::ErrorKind, classified AT THE SOURCE)
   → app::describe(&Incident::OpenFailed { path, kind })     pure, tested
-  → AppError { title: "Open", message: "Could not open notes.txt: access is denied.", .. }
-  → Effect::Report(app_error)  →  execute  →  MessageBoxW
+  → Notice { title: "Open", message: "Could not open notes.txt: access is denied.", .. }
+  → Effect::Report(notice)  →  execute  →  MessageBoxW
 ```
 
 - `Incident` is the app's vocabulary for *what went wrong* — no
@@ -295,8 +295,12 @@ floor: file::read fails  (io::ErrorKind, classified AT THE SOURCE)
 - `describe` is where the words live, so it is where the tests read. The
   same kind words differently for a write: `NotFound` on save means the
   *folder* is gone.
-- `Effect::Report(AppError)` rides the effects engine like any other
+- `Effect::Report(Notice)` rides the effects engine like any other
   effect. `win/message.rs` is one function: the box, icon by severity.
+  `Notice` is the type deliberately: a message the app words, as data,
+  and [`Severity`](#questions-are-notices-too) says which kind it is.
+  An error report, the unsaved-changes question and the About box are
+  all three a `Notice` - the name claims nothing about which.
 
 **`MessageBoxW` pumps messages** ([PAIN] #21) — it is the case [PAIN] #3
 was written about. The design is safe by construction: the effect is
@@ -305,14 +309,18 @@ owned data, the handler's borrow ended before `execute` ran, and
 answer as owned data too — never a callback into the state — which is
 exactly how the unsaved-changes prompt landed.
 
-### Questions are `AppError`s too
+### Questions are `Notice`s too
 
 The unsaved-changes prompt is the error sub-system with one more
-severity. A question is still a message the app words, so it is still an
-owned `AppError` - `Severity::Question`, with a `Question` shape
+severity. A question is still a message the app words, so it is the same
+owned `Notice` - `Severity::Question`, with a `Question` shape
 (`YesNo`, `YesNoCancel`) so the *buttons* are app data like the wording.
 The floor's `ask` returns which button (X and Escape are Cancel); the
-app decides what it means.
+app decides what it means. So is the About box, at `Severity::Info`:
+`app::about()` returns a `Notice`, shown by the same `show` as any error.
+The type used to be called `AppError`, which was true of its first job
+and a lie about its second and third; `Notice` is the honest name, and
+`Severity` carries the distinction the name used to pretend to make.
 
 The choreography, for New / Open / close alike, is one function in the
 airlock (`may_discard`) asking one pure function in the app:
@@ -529,7 +537,7 @@ src/
     ├── http.rs      a blocking GET over WinHTTP, for the worker
     ├── instance.rs  one app, one window: the named mutex and the handoff
     ├── menu.rs      the File menu, built from the app's data
-    ├── message.rs   the message box: shows an AppError the app worded
+    ├── message.rs   the message box: shows a Notice the app worded
     ├── paint.rs     the WM_PAINT contract: frame, layout, draw
     ├── theme.rs     the theme probes: registry + SPI, as plain data
     └── d2d.rs       the rendering floor: Direct2D + DirectWrite
@@ -612,7 +620,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 18 | With `MF_POPUP`, the popup's `HMENU` rides in the `usize` slot and the last argument is the label — the signature says otherwise | `win/menu.rs` | **handled** (commented at the call) |
 | 19 | The common dialog's filter is ONE string with embedded nulls and a *double* null terminator; `lStructSize` must be exact or it fails silently | `win/dialog.rs` | **handled** (buffer built by hand; size from `size_of`) |
 | 20 | The file dialog is modal and pumps messages, so `WndProc` re-enters while it is up | `win/dialog.rs`, `win/airlock.rs` | **fixed by rule** (owned snapshot before the dialog; no borrow live across it) |
-| 21 | `MessageBoxW` is *the* message pump: `WndProc` re-enters while the box is up | `win/message.rs` | **fixed by construction** (`Effect::Report` carries an owned `AppError`; no borrow live in `execute`) |
+| 21 | `MessageBoxW` is *the* message pump: `WndProc` re-enters while the box is up | `win/message.rs` | **fixed by construction** (`Effect::Report` carries an owned `Notice`; no borrow live in `execute`) |
 | 22 | Ownership crosses a C boundary as a raw pointer in an `LPARAM`: a boxed result posted from a worker, reclaimed by the arm | `win/bridge.rs` | **fixed by rule** (`take` frees the box even when the result is refused; a late arrival after `WM_NCDESTROY` is safe, a failed post at shutdown leaks one box - bounded, and said out loud) |
 | 23 | WinHTTP's handle chain is asymmetric in the crate: `Open`/`Connect`/`OpenRequest` return a raw pointer, null on failure; `Send`/`Receive`/`Read`/`Close` return `Result` | `win/http.rs` | **fixed** (`AutoHttp` RAII closes every link; `checked` turns null into an `Err`) |
 | 24 | The body arrives in chunks: `QueryDataAvailable` then `ReadData`, until zero. Read once and the body is silently truncated | `win/http.rs` | **fixed** (the loop) |

@@ -5,6 +5,22 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [1.0.2] - 2026-12-16
+
+A tidy-up release: no new sub-systems, no behaviour change. One name
+that was a lie, made honest - here and in rusty-notepad at the same
+time.
+
+### Changed
+
+- **`AppError` is `Notice`.** The type was never only errors: the
+  unsaved-changes question and the About box already rode it, under
+  `Severity::Question` and `Severity::Info`; the name claimed otherwise.
+  A `Notice` is "a message the app words, as data", and `Severity` says
+  which kind. `Notice::info` joins `Notice::error` as the two
+  acknowledge-only constructors, and `about()` goes through it. The
+  README's "Questions are `Notice`s too" section says why.
+
 ## [1.0.1] - 2026-12-16
 
 A hardening release: no new sub-systems. An independent audit of 1.0.0

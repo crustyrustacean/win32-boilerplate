@@ -21,7 +21,7 @@
 //                  cannot drift.
 //   win::dialog    the Open / Save file dialogs, returning a path as data
 //   win::file      the only code that touches the disk (read, write)
-//   win::message   the message box: shows an AppError the app has worded
+//   win::message   the message box: shows a Notice the app has worded
 //   win::bridge    the worker bridge: a thread, and its result posted back
 //                  as a message. Anything slow goes through it.
 //   win::http      a blocking GET over WinHTTP, meant for the bridge
