@@ -37,8 +37,22 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 /// own range: no window class, no control, and nothing in the OS sends it.
 pub(super) const MSG_DONE: u32 = WM_APP + 1;
 
-/// A job: runs on a worker, produces the text the app will see.
-pub(super) type Job = Box<dyn FnOnce() -> crate::Result<String> + Send + 'static>;
+/// What a finished job hands back: the SUBJECT it was about, and the
+/// outcome. The subject comes along so the UI thread never has to
+/// remember what it sent - the answer names itself, and a second job
+/// of the same kind cannot be confused with the first (\[PAIN] #42].
+pub(super) struct Outcome {
+    /// What was asked for - the URL, for a fetch. Already the user's text.
+    pub subject: String,
+    /// The text that came back, or the failure in the user's words.
+    /// The bridge is generic on purpose: it knows how to run something
+    /// elsewhere and bring the result back, not what the result means.
+    /// `http::get`'s typed error is rendered to words at the spawn site.
+    pub result: std::result::Result<String, String>,
+}
+
+/// A job: runs on a worker, produces an `Outcome`.
+pub(super) type Job = Box<dyn FnOnce() -> Outcome + Send + 'static>;
 
 /// Runs `job` on a worker thread and posts its result to `hwnd` as
 /// MSG_DONE. Returns immediately.
@@ -67,10 +81,10 @@ pub(super) fn spawn(hwnd: HWND, job: Job) {
 ///
 /// SAFETY: `lparam` must be exactly the value a `spawn`ed worker posted,
 /// and `take` must be called exactly once per message.
-pub(super) unsafe fn take(lparam: LPARAM) -> Option<crate::Result<String>> {
+pub(super) unsafe fn take(lparam: LPARAM) -> Option<Outcome> {
     if lparam.0 == 0 {
         return None;
     }
     // SAFETY: from Box::into_raw in `spawn`; freed here, once.
-    Some(*unsafe { Box::from_raw(lparam.0 as *mut crate::Result<String>) })
+    Some(*unsafe { Box::from_raw(lparam.0 as *mut Outcome) })
 }

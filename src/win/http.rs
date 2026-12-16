@@ -29,13 +29,15 @@
 // blocking GET would freeze the window for the whole round trip - the
 // thing the bridge exists to prevent.
 
-use windows::core::{Result, PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_STATUS_CODE,
 };
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
+use windows::Win32::System::Diagnostics::Debug::{
+    FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+};
 
 
 /// An owned WinHTTP handle. WinHttpCloseHandle runs on drop, once.
@@ -48,15 +50,84 @@ impl Drop for AutoHttp {
     }
 }
 
+/// Why a GET failed, in the words the user reads. NOT a
+/// `windows::core::Error`: whose `Display` appends the HRESULT -
+/// "connection failed (0x80004005)" in a dialog box is the floor's
+/// plumbing showing through the app's words (\[PAIN] #42]). Each variant
+/// IS a sentence; `describe` only has to place it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum HttpError {
+    /// Not an http(s) URL.
+    BadUrl(String),
+    /// A WinHTTP handle could not be created (the link is named).
+    WinHttp(String),
+    /// A Win32 error from the request itself: connect, send, receive.
+    /// Carries the code so the message can say what it was in words.
+    Os(u32),
+    /// The status line said something other than 2xx.
+    Status(u32),
+    /// The status line could not be read.
+    BadStatus,
+    /// 2xx, but the body is not UTF-8 text.
+    NotUtf8,
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HttpError::BadUrl(u) => write!(f, "not an http(s) URL: {u}"),
+            HttpError::WinHttp(what) => write!(f, "{what} failed"),
+            // The OS's own words for the code, via `net helpmsg`-style
+            // text - or the number if the OS has nothing to say.
+            HttpError::Os(code) => match os_message(*code) {
+                Some(text) => write!(f, "{text}"),
+                None => write!(f, "the connection failed (error {code})"),
+            },
+            HttpError::Status(s) => write!(f, "HTTP {s}"),
+            HttpError::BadStatus => write!(f, "the server's status line was unreadable"),
+            HttpError::NotUtf8 => write!(f, "the body is not UTF-8 text"),
+        }
+    }
+}
+
+/// A WinHTTP call's `windows::core::Error` -> the typed error. The
+/// HRESULT's low word is the Win32 code (WinHTTP reports WIN32 errors
+/// as 0x8007xxxx); the words come from `os_message`.
+fn os_error(e: windows::core::Error) -> HttpError {
+    HttpError::Os((e.code().0 & 0xFFFF) as u32)
+}
+
+/// The OS's words for a Win32 error code, or None.
+fn os_message(code: u32) -> Option<String> {
+    let mut buf = [0u16; 512];
+    // SAFETY: FormatMessageW writes at most `buf.len()` UTF-16 units into
+    // `buf` (the crate's signature takes PWSTR by value, so a stack
+    // buffer is the shape it expects) and NUL-terminates.
+    let n = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            None,
+            code,
+            0,
+            PWSTR(buf.as_mut_ptr()),
+            buf.len() as u32,
+            None,
+        )
+    };
+    if n == 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..n as usize]);
+    let text = text.trim().trim_end_matches(['\r', '\n', '.']).to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Creates one link of the chain, or fails. [PAIN] #23: the creators
 /// return null rather than a Result.
-fn checked(handle: *mut core::ffi::c_void, what: &str) -> Result<AutoHttp> {
+fn checked(handle: *mut core::ffi::c_void, what: &str) -> std::result::Result<AutoHttp, HttpError> {
     if handle.is_null() {
         // The WinHTTP creators set no error the crate exposes; name the link.
-        return Err(windows::core::Error::new(
-            E_FAIL,
-            format!("WinHTTP: {what} failed"),
-        ));
+        return Err(HttpError::WinHttp(what.to_owned()));
     }
     Ok(AutoHttp(handle))
 }
@@ -71,7 +142,7 @@ struct Parts {
 }
 
 /// Splits an http(s) URL. Pure; tested below.
-fn split_url(url: &str) -> Result<Parts> {
+fn split_url(url: &str) -> std::result::Result<Parts, HttpError> {
     let (scheme, rest) = url.split_once("://").ok_or_else(|| bad_url(url))?;
     let (secure, default_port) = match scheme {
         "https" => (true, 443),
@@ -104,17 +175,14 @@ fn split_url(url: &str) -> Result<Parts> {
     Ok(Parts { secure, host, port, path: tail })
 }
 
-fn bad_url(url: &str) -> windows::core::Error {
-    windows::core::Error::new(
-        E_INVALIDARG,
-        format!("not an http(s) URL: {url}"),
-    )
+fn bad_url(url: &str) -> HttpError {
+    HttpError::BadUrl(url.to_owned())
 }
 
 /// GETs `url` and returns the body. Blocking: run it on a worker. A
 /// non-2xx status is an error carrying the code; a body that is not
 /// UTF-8 is an error too, so the app only ever sees text.
-pub(super) fn get(url: &str) -> Result<String> {
+pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
     let parts = split_url(url)?;
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
     let host = wide(&parts.host);
@@ -136,8 +204,8 @@ pub(super) fn get(url: &str) -> Result<String> {
             WinHttpOpenRequest(connect.0, w!("GET"), PCWSTR::from_raw(path.as_ptr()), None, None, std::ptr::null(), flags),
             "open request",
         )?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(os_error)?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(os_error)?;
 
         // A transport success is not a success: 404 is a fine response.
         // [PAIN] #25: the status code comes back as a WIDE STRING, in
@@ -164,42 +232,34 @@ pub(super) fn get(url: &str) -> Result<String> {
             Some(buf.as_mut_ptr().cast()),
             &mut size,
             std::ptr::null_mut(),
-        )?;
+        ).map_err(os_error)?;
         let len = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
         let status: u32 = String::from_utf16_lossy(&buf[..len])
             .trim()
             .parse()
-            .map_err(|_| E_FAIL)?;
+            .map_err(|_| HttpError::BadStatus)?;
 
         // [PAIN] #24: read until nothing is left.
         let mut body = Vec::new();
         loop {
             let mut available = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut available)?;
+            WinHttpQueryDataAvailable(request.0, &mut available).map_err(os_error)?;
             if available == 0 {
                 break;
             }
             let start = body.len();
             body.resize(start + available as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(request.0, body.as_mut_ptr().add(start).cast(), available, &mut read)?;
+            WinHttpReadData(request.0, body.as_mut_ptr().add(start).cast(), available, &mut read).map_err(os_error)?;
             body.truncate(start + read as usize);
         }
         drop(request);
         drop(connect);
         drop(session);
         if !(200..300).contains(&status) {
-            return Err(windows::core::Error::new(
-                E_FAIL,
-                format!("HTTP {status}"),
-            ));
+            return Err(HttpError::Status(status));
         }
-        String::from_utf8(body).map_err(|_| {
-            windows::core::Error::new(
-                E_FAIL,
-                "the body is not UTF-8 text",
-            )
-        })
+        String::from_utf8(body).map_err(|_| HttpError::NotUtf8)
     }
 }
 
@@ -242,5 +302,53 @@ mod tests {
         assert!(split_url("example.com").is_err());
         assert!(split_url("https://").is_err());
         assert!(split_url("http://h.test:notaport/").is_err());
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    // The typed error's whole job: every variant reads as words, and no
+    // HRESULT - "(0x80004005)" - can reach a dialog box through it.
+
+    #[test]
+    fn every_variant_is_words_without_an_hresult() {
+        let all = [
+            HttpError::BadUrl("ftp://x".into()),
+            HttpError::WinHttp("open".into()),
+            HttpError::Os(12029), // ERROR_WINHTTP_CANNOT_CONNECT
+            HttpError::Status(404),
+            HttpError::BadStatus,
+            HttpError::NotUtf8,
+        ];
+        for e in all {
+            let text = e.to_string();
+            assert!(!text.contains("0x"), "{text}");
+            assert!(!text.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_words_are_specific() {
+        assert_eq!(HttpError::Status(404).to_string(), "HTTP 404");
+        assert_eq!(HttpError::NotUtf8.to_string(), "the body is not UTF-8 text");
+        assert!(HttpError::BadUrl("nope".into()).to_string().contains("nope"));
+    }
+
+    #[test]
+    fn the_os_supplies_its_own_words_when_it_has_them() {
+        // 5 = ERROR_ACCESS_DENIED: the system has words for it.
+        let known = HttpError::Os(5).to_string();
+        assert!(!known.contains("error 5"), "should be the OS's words, got: {known}");
+        // 999999: nothing to say, so the number.
+        let unknown = HttpError::Os(999_999).to_string();
+        assert!(unknown.contains("999999"), "{unknown}");
+        // WinHTTP's OWN codes (12002+) live in winhttp.dll's message
+        // table, not the system's, so FormatMessageW(FROM_SYSTEM) has no
+        // words for them: they take the number form. Still words, still
+        // no HRESULT - which is the point of the type.
+        let winhttp = HttpError::Os(12029).to_string();
+        assert!(winhttp.contains("12029") && !winhttp.contains("0x"), "{winhttp}");
     }
 }

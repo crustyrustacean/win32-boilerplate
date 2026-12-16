@@ -407,9 +407,8 @@ unsafe fn dispatch(
         bridge::MSG_DONE => {
             // SAFETY: every MSG_DONE comes from bridge::spawn with a boxed
             // result in lParam; taken exactly once, here.
-            if let Some(result) = unsafe { bridge::take(lparam) } {
-                let url = app::EXAMPLE_URL.to_owned();
-                match result {
+            if let Some(outcome) = unsafe { bridge::take(lparam) } {
+                match outcome.result {
                     Ok(body) => {
                         // The body is a new document that came from no
                         // file: the Windows convention, and NOT the last
@@ -417,11 +416,17 @@ unsafe fn dispatch(
                         bundle(hwnd).with(app::handle_fetch_done).unwrap_or(Effect::Nothing);
                         act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
                     }
-                    Err(e) => {
+                    Err(reason) => {
+                        // The URL comes back WITH the answer - it is not
+                        // EXAMPLE_URL hard-coded here - so a second kind
+                        // of fetch cannot be reported under the wrong name.
                         let effect = bundle(hwnd).with(|s| {
                             app::handle_fetch_failed(
                                 s,
-                                app::describe(&app::Incident::FetchFailed { url, reason: e.to_string() }),
+                                app::describe(&app::Incident::FetchFailed {
+                                    url: outcome.subject,
+                                    reason,
+                                }),
                             )
                         });
                         if let Some(effect) = effect {
@@ -729,7 +734,10 @@ fn execute(hwnd: HWND, effect: Effect) {
             // it, then hand the URL to the worker.
             // SAFETY: plain Win32 call.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            bridge::spawn(hwnd, Box::new(move || http::get(&url)));
+            bridge::spawn(hwnd, Box::new(move || bridge::Outcome {
+                subject: url.clone(),
+                result: http::get(&url).map_err(|e| e.to_string()),
+            }));
         }
         Effect::Nothing => {}
     }

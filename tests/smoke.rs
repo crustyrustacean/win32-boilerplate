@@ -15,12 +15,18 @@ fn a_real_get_reaches_the_network() {
     eprintln!("fetched {} bytes", body.len());
 }
 
+fn msg_ok(s: &str) -> bool {
+    !s.is_empty()
+}
+
 #[test]
 #[ignore]
 fn a_404_is_an_error_naming_the_status() {
     let err = win32_boilerplate::win::smoke_get("https://example.com/does-not-exist-42")
         .expect_err("a 404 is not a success");
-    let msg = err.message();
-    assert!(msg.contains("HTTP 404"), "{msg}");
-    eprintln!("404 -> {msg}");
+    // The typed error: words, and no HRESULT riding along.
+    assert!(msg_ok(&err), "{err}");
+    assert!(err.contains("HTTP 404"), "{err}");
+    assert!(!err.contains("0x"), "an HRESULT leaked into the words: {err}");
+    eprintln!("404 -> {err}");
 }

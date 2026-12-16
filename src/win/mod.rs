@@ -54,8 +54,8 @@ use menu::Menu;
 
 /// Test-only: the real network path, for the hand-run smoke test.
 #[doc(hidden)]
-pub fn smoke_get(url: &str) -> Result<String> {
-    http::get(url)
+pub fn smoke_get(url: &str) -> std::result::Result<String, String> {
+    http::get(url).map_err(|e| e.to_string())
 }
 
 /// Creates one window that owns `state` (and its renderer), and pumps
