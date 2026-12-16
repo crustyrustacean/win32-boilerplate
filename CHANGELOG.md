@@ -5,7 +5,11 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
-## [Unreleased]
+## [1.0.3] - 2026-12-16
+
+A tooling release. No `src/` behaviour change: the gate, the first
+rustfmt-clean tree, and a [PAIN] entry for two harness bugs that were
+the same bug.
 
 ### Added
 
@@ -23,6 +27,10 @@ names, and every Win32 surprise has a number in the README's [PAIN] table.
 - **The tree is rustfmt-clean**, for the first time: 111 hunks across 14
   files, back to before 1.0.0. Its own commit, listed in
   `.git-blame-ignore-revs`, so nobody has to read it.
+- **[PAIN] #46**: the smoke harness asserted things the desktop decides
+  (a dialog's teardown time, a title bar's colour) rather than things the
+  app controls. Found in rusty-notepad, written up here, where the
+  harness is copied from.
 
 ## [1.0.2] - 2026-12-16
 
