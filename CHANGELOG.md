@@ -5,6 +5,25 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [Unreleased]
+
+### Added
+
+- **The gate, and the hook that runs it.** `tools/gate.ps1` is the five
+  checks every release commit records - fmt, clippy with `-D warnings`,
+  test, release build, the smoke harness - as one command, reading the
+  crate name from `Cargo.toml` so the same file serves every repo that
+  carries it. `.githooks/pre-push` runs it on every push and refuses the
+  push when it fails; `git push --no-verify` is the override, and the
+  script names it when it refuses. Enable per clone with `git config
+  core.hooksPath .githooks`.
+
+### Changed
+
+- **The tree is rustfmt-clean**, for the first time: 111 hunks across 14
+  files, back to before 1.0.0. Its own commit, listed in
+  `.git-blame-ignore-revs`, so nobody has to read it.
+
 ## [1.0.2] - 2026-12-16
 
 A tidy-up release: no new sub-systems, no behaviour change. One name

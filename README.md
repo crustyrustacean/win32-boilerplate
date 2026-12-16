@@ -17,9 +17,9 @@ and every Win32 surprise has a number ([PAIN] #1-#45).
 
 ```
 cargo run --release                 # opens the window; try the File menu
-cargo test                          # 53 tests: app logic, text layout, no window needed
-cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
-                                    # drives the real window: menus, dialogs, handoff
+cargo test                          # 54 tests: app logic, text layout, no window needed
+powershell -File tools/gate.ps1     # the gate: fmt, clippy, test, build, smoke
+                                    # (the pre-push hook runs this; -SkipSmoke for the fast path)
 ```
 
 The architecture is one rule: **the app decides; the floor acts.** `app.rs`
@@ -515,9 +515,28 @@ screenshot on failure is for a human.
 cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
 ```
 
-Run it before a commit. It needs a visible desktop session, so it is not
-part of `cargo test` - which is exactly why it is a separate command and
-not an afterthought.
+It needs a visible desktop session, so it is not part of `cargo test` -
+which is exactly why it is a separate command and not an afterthought.
+
+### The gate, and the hook that runs it
+
+`tools/gate.ps1` is the five checks every release commit records, as one
+command: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo
+test`, `cargo build --release`, then the smoke harness. Nothing leaves
+the machine until it passes: `.githooks/pre-push` runs it on every push
+and refuses the push when it fails. `git push --no-verify` is git's own
+override, for the day the desktop is in a state the harness cannot
+drive; the script says so when it refuses, so the escape stays visible.
+
+The hook is a three-line shim; the script is the gate. Run it by hand
+before a commit if you like (`-SkipSmoke` for steps 1-4). Both paths are
+the same file, so there is no "what did the hook do" question.
+
+Enable it once per clone - git does not version hook configuration:
+
+```
+git config core.hooksPath .githooks
+```
 
 ---
 
@@ -772,7 +791,8 @@ cargo new my-app
 cd my-app
 # copy Cargo.toml's [dependencies] and features block VERBATIM (see below)
 # copy src/, plus the [[bin]] and [profile.release] blocks
-# copy tools/smoke.ps1
+# copy tools/smoke.ps1, tools/gate.ps1 and .githooks/pre-push
+# git config core.hooksPath .githooks
 # rename the window class in src/win/mod.rs AND src/win/instance.rs,
 #   the mutex name in src/win/instance.rs, and the crate name in bin/main.rs
 ```

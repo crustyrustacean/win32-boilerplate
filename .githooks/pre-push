@@ -1,0 +1,18 @@
+#!/bin/sh
+# pre-push: nothing leaves this machine until tools/gate.ps1 passes.
+#
+# git hands this hook one line per ref being pushed, on stdin:
+#   <local-ref> <local-sha> <remote-ref> <remote-sha>
+# A delete is an all-zero local sha - nothing to gate, so skip it. The
+# gate runs ONCE, against the working tree (which, in a solo repo, is the
+# commit being pushed). `git push --no-verify` overrides.
+#
+# Enable per clone:  git config core.hooksPath .githooks
+
+while read local_ref local_sha remote_ref remote_sha; do
+    case "$local_sha" in
+        *[!0]*) ;;            # a real commit: fall through to the gate
+        *) continue ;;        # all zeros: a delete, nothing to test
+    esac
+    exec powershell -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1
+done

@@ -1,0 +1,5 @@
+# Revisions to ignore in `git blame`, one per line with a reason.
+# Enable once per clone:  git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# cargo fmt over the whole tree: 14 files, no semantic change.
+0c0fc44194067a9dfc5aab61859d0adfda6010c4
