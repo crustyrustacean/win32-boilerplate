@@ -228,7 +228,7 @@ another name.
 Two Win32 facts, each a [PAIN]:
 
 - **The filter is one string with embedded nulls** ([PAIN] #19):
-  `"Text files *.txt All files *.*  "`. `w!` cannot express it, so
+  `"Text files\0*.txt\0All files\0*.*\0\0"`. `w!` cannot express it, so
   the buffer is built by hand — and `lStructSize` must be exact, or the
   dialog fails with no visible symptom.
 - **The dialog is modal and pumps messages** ([PAIN] #20) — the most
@@ -252,7 +252,7 @@ The layout memory (`Layout`: line endings + BOM) lives in the floor, in
 not about meaning, and the app has no use for it.
 
 Not UTF-8 is an **error**, not a page of nulls: a UTF-16 file (Notepad's
-old default) decodes as `"h i "`, which is *valid* UTF-8 - a NUL is a
+old default) decodes as `"h\0i\0"`, which is *valid* UTF-8 - a NUL is a
 legal code point - so `decode` rejects NULs explicitly. A real encoding
 probe (UTF-16 BOMs, the system code page) is the Notepad-grade follow-up.
 
@@ -571,8 +571,8 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | An error message | an `Incident` variant (what went wrong, as data) and a `describe` arm in `app.rs` — never a string in `win/` |
 | Anything slow | `Effect::Fetch`-style: the app decides, `bridge::spawn` runs it off-thread, the result arrives as a message, a pure handler decides what it means |
 | A new kind of background work | a job for `bridge::spawn` (a closure returning `Result<String>`); the bridge neither knows nor cares what it does |
-| Anything the user should see | a field on `Frame` (copied out of the state) and a draw call in `win/d2d.rs`. |
-| Transient state ("fetching", a size, a mode) | a pane from `status_text` in `app.rs` - the status bar at the bottom of the window. The title is for the document (`title_text`); the status bar is for now | The window shows *only* what is in `Frame` - a handler that sets state but never reaches `Frame` is invisible, however correct it looks |
+| Anything the user should see | a field on `Frame` (copied out of the state) and a draw call in `win/d2d.rs`. The window shows *only* what is in `Frame` - a handler that sets state but never reaches `Frame` is invisible, however correct it looks |
+| Transient state ("fetching", a size, a mode) | a pane from `status_text` in `app.rs` - the status bar at the bottom of the window. The title is for the document (`title_text`); the status bar is for now |
 
 ---
 

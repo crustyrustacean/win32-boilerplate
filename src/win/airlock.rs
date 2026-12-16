@@ -212,7 +212,7 @@ unsafe fn dispatch(
             let Ok(text) = std::str::from_utf8(bytes) else {
                 return Ok(LRESULT(0));
             };
-            let path = std::path::PathBuf::from(text.trim_end_matches(' '));
+            let path = std::path::PathBuf::from(text.trim_end_matches('\0'));
             if may_discard(hwnd, bundle, app::Pending::Open) {
                 match open_path(bundle, path) {
                     Ok(effect) => act(hwnd, bundle, effect),
