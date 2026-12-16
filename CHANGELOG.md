@@ -1,0 +1,61 @@
+# Changelog
+
+Notable changes to win32-boilerplate. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+the tag on GitHub. The full story of each change is in the commit it
+names, and every Win32 surprise has a number in the README's [PAIN] table.
+
+## [1.0.1] - 2026-12-16
+
+A hardening release: no new sub-systems. An independent audit of 1.0.0
+filed fifteen findings (five high, six medium, four low); all are fixed
+and closed, and the pattern behind them is fixed too - the conventions
+this repo documents were living in prose, not in the compiler.
+
+### Fixed - High
+
+- **`WindowBundle` has one door.** Access goes through checked helpers
+  only; raw dereferences live inside the type ([PAIN] #33). A bundle
+  pointer is re-read after any call that can pump messages - it is
+  re-fetched, never held across a dialog ([PAIN] #34). The lint
+  `undocumented_unsafe_blocks = "deny"` makes a missing SAFETY note a
+  compile error.
+- **`WM_COPYDATA` is treated as input.** Null `lParam`, the `dwData` tag,
+  a null `lpData`, and a length cap are all checked before a byte of the
+  launch path is trusted ([PAIN] #35).
+- **Nothing between `BeginDraw` and `EndDraw` can fail.** Every fallible
+  call - `GetMetrics`, brush creation - was hoisted above `BeginDraw`;
+  the document brush is long-lived and recolored per frame ([PAIN] #36).
+- **The `WM_PAINT` fallback validates the region**, as its comment always
+  said it did. Without it a paint that cannot draw becomes a repaint
+  storm at the message loop's natural rate.
+- **The click marker lands on the click.** A `HEADER_HEIGHT` term in the
+  hit was measured from the wrong origin; the harness now checks the
+  marker's pixels, not just that the window is alive ([PAIN] #37).
+
+### Fixed - Medium
+
+- The dark-chrome hint is sent in both directions; a dark-to-light theme
+  change used to leave the title bar dark ([PAIN] #38).
+- The first frame is laid out at the window's real DPI via
+  `GetDpiForWindow`, not assumed 96 ([PAIN] #39).
+- One door for the document: every mutation of app state goes through
+  an app handler, including the reset of the document layout on New and
+  Fetch ([PAIN] #40).
+- A typed `HttpError`, and the URL comes back with the answer;
+  `handle_save_done` is told which path it saved.
+- The status bar reports High Contrast as a fact, not a guess from
+  colors ([PAIN] #43).
+
+### Fixed - Low
+
+- Six "true by accident"s in startup, single-instance and WinHTTP made
+  true: the handoff fallback, an owned `MutexGuard`, a checked
+  `RegisterClassExW`, the bundle taken back if creation fails, one
+  spelling of the class name ([PAIN] #44). WinHTTP gets 10 s timeouts
+  and an 8 MB body cap ([PAIN] #45).
+- The About dialog's run of literal spaces; five doc comments attached
+  to the wrong item; a stale reference.
+- `shot.png` is `docs/window.png`, and the README shows the window.
+
+[1.0.1]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.0.0...v1.0.1

@@ -11,6 +11,7 @@ Pixels are **Direct2D**, text is **DirectWrite**, and nothing else.
 It is both a **starter** (copy it, rename the window class, start deleting)
 and a **tour**: every line that bit while writing it has a short comment,
 and every Win32 surprise has a number ([PAIN] #1-#45).
+[CHANGELOG.md](CHANGELOG.md) has the release notes.
 
 ![The window: a header, the document, a status bar](docs/window.png)
 
