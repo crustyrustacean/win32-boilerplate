@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Small sizes (16-32px) of the placeholder: the same identity with no
+       padding and double-weight strokes, because at 16px a 6-unit dash is a
+       third of a pixel. The frame's dashes become four corner marks. -->
+  <defs>
+    <clipPath id="tile"><rect x="0" y="0" width="256" height="256" rx="56"/></clipPath>
+  </defs>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#2B2F36"/>
+  <g clip-path="url(#tile)">
+    <rect x="30" y="30" width="196" height="196" rx="16" fill="#3A4049"/>
+    <!-- four corner marks stand in for the dashed frame -->
+    <g stroke="#9AA6B5" stroke-width="16" stroke-linecap="round" fill="none">
+      <path d="M44 84 V44 H84"/>
+      <path d="M172 44 H212 V84"/>
+      <path d="M212 172 V212 H172"/>
+      <path d="M84 212 H44 V172"/>
+    </g>
+    <!-- the pencil, bold -->
+    <g transform="translate(128 128) rotate(45)">
+      <rect x="-26" y="-70" width="52" height="92" rx="4" fill="#E0B64A"/>
+      <rect x="-26" y="-88" width="52" height="20" fill="#D9776B"/>
+      <path d="M-26 22 L0 70 L26 22 Z" fill="#E9D5B0"/>
+      <path d="M-9 50 L0 70 L9 50 Z" fill="#2B2F36"/>
+    </g>
+  </g>
+</svg>

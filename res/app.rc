@@ -1,0 +1,13 @@
+// res/app.rc
+//
+// The application icon. IDI_APP must match win/icon.rs's IDI_APP: the code
+// loads the icon by this integer, through LoadImageW's MAKEINTRESOURCE
+// convention (the "string" is the integer, in disguise).
+
+#pragma code_page(65001)   // UTF-8, so this file's em dashes are safe
+
+#define IDI_APP 1
+
+// "../" because .rc paths resolve from THIS file's directory, not the
+// crate root ([PAIN] #50).
+IDI_APP ICON "../assets/icon.ico"

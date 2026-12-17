@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- win32-boilerplate's PLACEHOLDER icon. Replace this file and
+       icon-small.svg with your own, run tools/render-icon.sh, rebuild.
+       Drawing: a dashed "put it here" frame and a pencil, on the slate
+       tile the rusty-notepad icon also uses, so the two repos read as
+       siblings. Deliberately a sketch, not a logo. -->
+  <defs>
+    <clipPath id="tile"><rect x="16" y="16" width="224" height="224" rx="48"/></clipPath>
+  </defs>
+
+  <!-- Tile: deep slate -->
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="#2B2F36"/>
+
+  <g clip-path="url(#tile)">
+    <!-- The dashed frame: "your drawing here" -->
+    <rect x="52" y="52" width="152" height="152" rx="14" fill="#3A4049"/>
+    <rect x="52" y="52" width="152" height="152" rx="14" fill="none"
+          stroke="#9AA6B5" stroke-width="6" stroke-dasharray="18 12"/>
+
+    <!-- A pencil, corner to corner, pointing at the frame's centre -->
+    <g transform="translate(128 128) rotate(45)">
+      <!-- body -->
+      <rect x="-18" y="-78" width="36" height="100" rx="4" fill="#E0B64A"/>
+      <rect x="-18" y="-78" width="12" height="100" fill="#F2D27A"/>
+      <!-- ferrule + eraser -->
+      <rect x="-18" y="-92" width="36" height="16" fill="#B9C2CE"/>
+      <rect x="-18" y="-104" width="36" height="14" rx="4" fill="#D9776B"/>
+      <!-- wood + lead -->
+      <path d="M-18 22 L0 62 L18 22 Z" fill="#E9D5B0"/>
+      <path d="M-6 46 L0 62 L6 46 Z" fill="#2B2F36"/>
+    </g>
+  </g>
+</svg>

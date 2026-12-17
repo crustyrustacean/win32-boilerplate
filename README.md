@@ -512,10 +512,12 @@ title, and the file Save writes. It never asserts on pixels; a
 screenshot on failure is for a human.
 
 ```
-cargo build && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
+cargo build --release && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
 ```
 
-It needs a visible desktop session, so it is not part of `cargo test` -
+It drives the release build (`target/release/`, which is what ships, and
+what the gate builds), so build that first. It needs a visible desktop
+session, so it is not part of `cargo test` -
 which is exactly why it is a separate command and not an afterthought.
 
 ### The gate, and the hook that runs it
@@ -602,6 +604,7 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | A whole menu | one more `Menu` in `MENUS`; ids keep counting across it, so nothing else moves |
 | A file on the command line, a second launch | `main.rs` reads the argument; `win/instance.rs` decides first-or-second and hands off; the first opens it through the same path as File > Open |
 | App identity / version | `APP_NAME` and `about()` in `app.rs`, both `env!`-read from `Cargo.toml` at compile time |
+| The app's icon | two SVGs in `assets/` (one for 16-32px, one for 48+), then `tools/render-icon.sh`; `win/icon.rs` loads the result and nothing else touches it. The one that ships is a **placeholder** - a dashed frame and a pencil - so the first thing a copied app wants is its own drawing |
 | A shortcut | the `shortcut` field on the same `MenuItem` - it becomes both the menu hint and the accelerator |
 | A response to a system setting | an arm in `airlock.rs`'s `WM_SETTINGCHANGE`, a rule in `handle_settings_changed` |
 | A file operation | the bytes in `win/file.rs`; the meaning in `app.rs` (`handle_load` / `handle_save_done`) |
@@ -665,6 +668,10 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 44 | Six small things in startup and single-instance, all "true by accident". `handoff` returned a bool for a fallback that `run` discarded - a second launch that found no window exited silently with the user's file unopened. `Claim::First` carried a bare `HANDLE` with `#[allow(dead_code)]`, so "held for the process's life" held because nothing dropped it on purpose; `Claim::Second` leaked its handle. `RegisterClassExW`'s result was unchecked. `Box::into_raw(bundle)` leaked if `CreateWindowExW` failed before `WM_NCCREATE`. The class name was spelled in two files. And two more raw bundle derefs in `mod.rs` | `win/mod.rs`, `win/instance.rs` | **fixed**: `handoff` falls through to running as the app; a `MutexGuard` closes on drop (and does not close the null fallback); `RegisterClassExW` is checked (`Error::from_thread`); the bundle is taken back on creation failure; `instance::CLASS` is the one spelling; the derefs go through the checked door. Found by audit (#14) |
 | 45 | WinHTTP's defaults are a minute to resolve and, in practice, **never** on receive - a server that accepts the connection and then says nothing hung the worker forever, and the status bar said "fetching..." forever. And the read loop had no cap: a hostile or mistaken URL was an unbounded allocation on the worker | `win/http.rs` | **fixed**: `WinHttpSetTimeouts` at 10 s per phase; an 8 MB body cap with a `TooLarge` variant in the user's words. Verified: a fetch to a black-hole address fails in 12 s instead of hanging. Found by audit (#14) |
 | 46 | The smoke harness made two assumptions about the DESKTOP, and the desktop did not hold them. `FileBox-Cancel` (rusty-notepad) posted Cancel and returned without waiting for the common dialog to close, so the next `WM_CLOSE` queued behind a still-modal Save As and four checks failed three steps later. And the theme check measured the title bar's *luma* from a pixel, assuming a title bar is white or black - with "show accent colour on title bars" on, the frame is the accent, and a dark accent read as "dark" in both modes. Both passed on the machine they were written on, at the settings it had | `tools/smoke.ps1` | **fixed by rule**: a harness check asserts what the app *controls*, read back from the API it controls it through (`DwmGetWindowAttribute`, not a pixel), and every "do X, then Y" waits for X to have happened (`Wait-Gone`). A check that encodes a desktop setting it never reads tests the desktop. Both found by the gate's first run, in rusty-notepad |
+| 47 | `LoadImageW`'s `name` is a `PCWSTR`, but a resource made from an integer ID is `MAKEINTRESOURCE(i)` - the integer **as the pointer's value**, not a string at that address. There is no helper in the `windows` crate, and nothing stops a `PCWSTR::from_raw("1")`, which compiles and finds nothing | `win/icon.rs` (notepad) | **fixed**: `PCWSTR(id as usize as *const u16)` is the idiom, written once in `icon::load`, with the comment at the line. The smoke check reads the class icons back through `GetClassLongPtrW` and would catch a miss |
+| 48 | `WM_GETICON` reports only **window**-level icons (`WM_SETICON`) and returns 0 for a class icon - by design. A check that asks the window "do you have an icon?" gets a truthful `no` for every app that sets `hIcon` on the class, which is every app | `tools/smoke.ps1` (notepad) | **fixed**: the check reads `GCLP_HICON` / `GCLP_HICONSM` from the class instead. Documented in `icon.rs`'s header so the next test does not rediscover it |
+| 49 | SVG: a **gradient stroke on a zero-height `<line>`** is degenerate and paints nothing - Chrome and Inkscape agree, and neither warns. The icon's writing lines vanished twice before the cause was found | `assets/icon.svg` (notepad) | **fixed**: the lines are `<rect>`s with a height, which a gradient can cross. Noted where the next drawing will be edited |
+| 50 | `embed-resource` resolves `.rc` paths **relative to the `.rc` file's directory**, not the crate root, so `"assets/icon.ico"` from a `res/app.rc` is `res/assets/icon.ico` - and `rc.exe` fails with `Cannot open filename` that names neither directory | `res/app.rc`, `build.rs` (notepad) | **fixed**: `"../assets/icon.ico"`, and the `.rc`'s comment says which directory is meant |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
@@ -791,8 +798,11 @@ Closest first:
 cargo new my-app
 cd my-app
 # copy Cargo.toml's [dependencies] and features block VERBATIM (see below)
+#   and its [build-dependencies] (embed-resource, for the icon)
 # copy src/, plus the [[bin]] and [profile.release] blocks
-# copy tools/smoke.ps1, tools/gate.ps1 and .githooks/pre-push
+# copy build.rs, res/ and assets/ (the icon pipeline)
+# copy tools/smoke.ps1, tools/gate.ps1, tools/render-icon.sh, tools/icopack,
+#   and .githooks/pre-push
 # git config core.hooksPath .githooks
 # rename the window class in src/win/mod.rs AND src/win/instance.rs,
 #   the mutex name in src/win/instance.rs, and the crate name in bin/main.rs
@@ -811,6 +821,13 @@ The three names to change are the window class, the mutex (both
 crate name. The single-instance handoff finds the window by class and the
 mutex by name, so leaving them is not cosmetic: two different apps copied
 from this starter would then refuse to run at the same time.
+
+And one drawing: the icon in `assets/` is a placeholder, on purpose -
+replace `icon.svg` (48px and up) and `icon-small.svg` (16-32px) with your
+own, run `bash tools/render-icon.sh` (headless Chrome does the
+rasterising), and rebuild. The committed `icon.ico` is a build product of
+those two files; `build.rs` embeds it through `res/app.rc`, and
+`win/icon.rs` loads it at the sizes the window class asks for.
 
 The release profile optimises for size (`opt-level = "s"`, LTO, one codegen
 unit): a GUI app's time goes to the OS and the GPU, so nothing measurable is

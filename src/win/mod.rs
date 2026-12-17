@@ -26,6 +26,7 @@ mod d2d;
 mod dialog;
 mod file;
 mod http;
+mod icon;
 mod instance;
 mod menu;
 mod message;
@@ -156,6 +157,13 @@ pub fn run(
             // [PAIN] #9: a resource ID (IDC_ARROW is a MAKEINTRESOURCE) that
             // the type system calls a wide string.
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // The icon (win/icon.rs), a placeholder until you replace it.
+            // hIcon is the 32px one (Alt-Tab, taskbar); hIconSm the 16px
+            // one (title bar, menu) - each from its own entry in the .ico,
+            // never scaled. [PAIN] #47 is the MAKEINTRESOURCE trick, kept
+            // inside icon.rs.
+            hIcon: icon::load(hinstance, icon::IDI_APP, 32)?,
+            hIconSm: icon::load(hinstance, icon::IDI_APP, 16)?,
             // No background brush: WM_PAINT draws everything.
             hbrBackground: HBRUSH::default(),
             lpszClassName: class_name,

@@ -19,7 +19,7 @@
 # ---------------------------------------------------------------------------
 
 param(
-    [string]$Exe = "target\debug\win32-boilerplate.exe",
+    [string]$Exe = "target\release\win32-boilerplate.exe",
     [string]$ShotDir = "target\smoke"
 )
 $ErrorActionPreference = 'Stop'
@@ -30,6 +30,8 @@ public class S {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr hw, int index);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadIcon(IntPtr hinst, IntPtr name);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
@@ -143,9 +145,18 @@ function Stop-App {
 # ---- the scenarios ---------------------------------------------------------
 
 function Scenario-LaunchAndTitle {
-  "launch: title is the document state"
+  "launch: title is the document state, and the window has the app icon"
   $h = Start-App
   Check "fresh title" (Wait-Title $h "Untitled") ("got '" + (Title $h) + "'")
+  # The icon is the CLASS's (WM_GETICON only reports window-level icons and
+  # returns 0 here, by design - [PAIN] #48). Both sizes must be set, and
+  # neither may be the system default: IDI_APPLICATION is 32512, loaded
+  # with no instance. The icon here is the placeholder; the check is
+  # that the RESOURCE PIPELINE works, so it still has teeth.
+  $default = [S]::LoadIcon([IntPtr]::Zero, [IntPtr]32512)
+  $big = [S]::GetClassLongPtr($h, -14); $small = [S]::GetClassLongPtr($h, -34)
+  Check "the window class has a 32px icon, and it is ours" ($big -ne [IntPtr]::Zero -and $big -ne $default) "GCLP_HICON is $(if ($big -eq [IntPtr]::Zero) { 'null' } else { 'the system default' })"
+  Check "the window class has a 16px icon, and it is ours" ($small -ne [IntPtr]::Zero -and $small -ne $default) "GCLP_HICONSM is $(if ($small -eq [IntPtr]::Zero) { 'null' } else { 'the system default' })"
   Cmd $h 4   # File > Fetch example
   # The busy title may be gone before the first poll (example.com is fast);
   # either it was seen, or the fetch already finished. Never "nothing happened".
