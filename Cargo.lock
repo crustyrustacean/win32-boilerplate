@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "win32-boilerplate"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "embed-resource",
  "windows",

@@ -5,6 +5,41 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [1.1.0] - 2026-12-17
+
+The icon release, backported from rusty-notepad 0.8.0. The icon ships
+as a **placeholder** on purpose; the release is really the pipeline,
+so that a copied app's first change is a drawing and not a spelunk
+through `rc.exe`.
+
+### Added
+
+- **An application icon - a placeholder** (`2babc31`). A dashed "put
+  it here" frame and a pencil, on the slate tile the notepad's icon
+  uses, so the two repos read as siblings. Two SVGs in `assets/` (a
+  bold one for 16-32 px, where the title bar shows it most), packed
+  into a six-size `.ico` with a drawing per size so nothing is scaled.
+  To replace it: swap the two SVGs, `bash tools/render-icon.sh`,
+  rebuild. `README`'s "Starting your own app" says so, and "Where new
+  code goes" has the row.
+- **`win/icon.rs`**, the sub-system that loads it. Public API in full:
+  `IDI_APP`, `load`. `build.rs` + `res/app.rc` embed the `.ico` through
+  `embed-resource` ([PAIN] #50: `.rc` paths resolve from the `.rc`'s
+  directory). [PAIN] #47 (`MAKEINTRESOURCE` is the integer as the
+  pointer's value) lives inside `icon::load` and nowhere else.
+- **Two smoke checks on the class icons**, red first: with the loads
+  stubbed to default, both fail "GCLP_HICON is null". They read the
+  class, not `WM_GETICON` ([PAIN] #48: which reports window icons only,
+  and truthfully says "none" for a class icon).
+- **`[PAIN]` #47-#50** in the table, written from the notepad's work.
+
+### Changed
+
+- **The smoke harness drives the release build** (`target/release/`,
+  was `debug`). It is what ships, and it is what the gate builds - the
+  one thing the 1.0.3 gate left misaligned. The README's smoke command
+  says so.
+
 ## [1.0.3] - 2026-12-16
 
 A tooling release. No `src/` behaviour change: the gate, the first
