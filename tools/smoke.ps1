@@ -79,7 +79,25 @@ function Start-AppWith($argList) {
   $script:p = if ($argList.Count) { Start-Process -FilePath $Exe -ArgumentList $argList -PassThru -RedirectStandardError "$env:TEMP\smoke_err.txt" } else { Start-Process -FilePath $Exe -PassThru -RedirectStandardError "$env:TEMP\smoke_err.txt" }
   for ($i = 0; $i -lt 50; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
   if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "the window never appeared" }
-  $p.Refresh(); return $p.MainWindowHandle
+  $p.Refresh(); $h = $p.MainWindowHandle
+  Wait-Ready $h | Out-Null
+  return $h
+}
+# The window is "ready" when its client rect is non-empty and has stopped
+# changing. MainWindowHandle is non-zero the moment CreateWindowExW returns
+# - before the first WM_SIZE and the first paint - and a capture taken then
+# is of a window still being sized. [PAIN] #51: wait for the STATE you need
+# (a stable rect), not for a handle to exist, and not a fixed sleep - the
+# sleep that was enough yesterday is a race today.
+function Wait-Ready($h) {
+  $last = ""
+  for ($i = 0; $i -lt 50; $i++) {
+    $r = New-Object S+RECT; [S]::GetClientRect($h, [ref]$r) | Out-Null
+    $now = "$($r.R - $r.L)x$($r.B - $r.T)"
+    if ($now -ne "0x0" -and $now -eq $last) { return $true }
+    $last = $now; Start-Sleep -Milliseconds 100
+  }
+  throw "the window never settled (client rect still $last)"
 }
 function Title($h) {
   $sb = New-Object System.Text.StringBuilder 256
