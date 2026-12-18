@@ -17,7 +17,7 @@ and every Win32 surprise has a number ([PAIN] #1-#45).
 
 ```
 cargo run --release                 # opens the window; try the File menu
-cargo test                          # 54 tests: app logic, text layout, no window needed
+cargo test                          # app logic and text layout, no window needed
 powershell -File tools/gate.ps1     # the gate: fmt, clippy, test, build, smoke
                                     # (the pre-push hook runs this; -SkipSmoke for the fast path)
 ```
@@ -804,9 +804,35 @@ cd my-app
 # copy tools/smoke.ps1, tools/gate.ps1, tools/render-icon.sh, tools/icopack,
 #   and .githooks/pre-push
 # git config core.hooksPath .githooks
-# rename the window class in src/win/mod.rs AND src/win/instance.rs,
-#   the mutex name in src/win/instance.rs, and the crate name in bin/main.rs
+# delete .git-blame-ignore-revs (it names this repo's fmt commit)
 ```
+
+Then the checklist. Everything below is a place the old name is spelled;
+`grep -rn "win32-boilerplate\|win32_boilerplate\|RustWin32Boilerplate"`
+finds all of them, and should find **nothing** when you are done:
+
+| What | Where | Notes |
+|---|---|---|
+| The crate name | `Cargo.toml` (`name`, and `[[bin]]` if present) | `cargo new` already set the `[package]` one; the `[[bin]]` block may still say the old name |
+| The crate name, with underscores | `src/bin/main.rs` and `tests/smoke.rs` (`win32_boilerplate::`) | Rust's spelling of the same name; nothing derives it for you |
+| The window class | `CLASS` in `src/win/instance.rs` | Must be unique on the machine: the single-instance handoff finds the window by it |
+| The mutex | `MUTEX` in `src/win/instance.rs` | Must be unique too: two apps sharing it refuse to run at the same time |
+| The harness's class | `$Class` at the top of `tools/smoke.ps1` | Must equal `CLASS`; the harness finds the window the same way the handoff does |
+
+Everything else is **already the crate's**: the title bar, the About box,
+the user-agent and the header all read `APP_NAME` (`env!("CARGO_PKG_NAME")`),
+and the harness and the gate derive the exe's name from `Cargo.toml`.
+A test in `app.rs` asserts the header *through* `APP_NAME`, so it is
+true for any name - do not spell the name in a test.
+
+**Then delete the examples, keep the patterns.** Two features in the tree
+are worked examples, not features: the click-counter document (the
+simplest possible "state, a handler, a `Frame`") and `File > Fetch
+example` (`win/http.rs`, the simplest possible "slow work off-thread":
+`Effect::Fetch` → `bridge::spawn` → a message → a pure handler). Read
+them once for the shape, then delete them - the next app has its own
+document and its own slow work, and the airlock, the bridge and the
+`Frame` are what it keeps.
 
 The `windows` feature list is long and every entry earned its place - a
 sub-system that needs `Win32_System_Threading` will not compile without
@@ -814,13 +840,11 @@ it, and some functions are gated on TWO features because a parameter's
 type lives in another module ([PAIN] #31). Copy the block rather than
 re-deriving it; add more only when an import demands it, since each costs
 compile time. `windows-numerics` supplies `Vector2` for `DrawTextLayout`'s
-origin and is versioned with the `windows` crate.
-
-The three names to change are the window class, the mutex (both
-`RustWin32Boilerplate` in `win/instance.rs` and `win/mod.rs`), and the
-crate name. The single-instance handoff finds the window by class and the
-mutex by name, so leaving them is not cosmetic: two different apps copied
-from this starter would then refuse to run at the same time.
+origin and is versioned with the `windows` crate. The release profile
+optimises for size (`opt-level = "s"`, LTO, one codegen unit): a GUI
+app's time goes to the OS and the GPU, so nothing measurable is lost. Do
+**not** add `panic = "abort"`: the wrappers and the teardown rely on
+destructors running.
 
 And one drawing: the icon in `assets/` is a placeholder, on purpose -
 replace `icon.svg` (48px and up) and `icon-small.svg` (16-32px) with your
@@ -828,11 +852,6 @@ own, run `bash tools/render-icon.sh` (headless Chrome does the
 rasterising), and rebuild. The committed `icon.ico` is a build product of
 those two files; `build.rs` embeds it through `res/app.rc`, and
 `win/icon.rs` loads it at the sizes the window class asks for.
-
-The release profile optimises for size (`opt-level = "s"`, LTO, one codegen
-unit): a GUI app's time goes to the OS and the GPU, so nothing measurable is
-lost. Do **not** add `panic = "abort"`: the wrappers and the teardown rely on
-destructors running.
 
 ## References
 

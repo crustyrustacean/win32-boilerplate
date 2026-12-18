@@ -38,7 +38,7 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
 };
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// An owned WinHTTP handle. WinHttpCloseHandle runs on drop, once.
 struct AutoHttp(*mut core::ffi::c_void);
@@ -215,7 +215,7 @@ pub(super) fn get(url: &str) -> std::result::Result<String, HttpError> {
     unsafe {
         let session = checked(
             WinHttpOpen(
-                w!("win32-boilerplate"),
+                &HSTRING::from(crate::app::APP_NAME),
                 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                 None,
                 None,

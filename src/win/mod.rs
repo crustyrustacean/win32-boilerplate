@@ -74,7 +74,6 @@ pub fn smoke_get(url: &str) -> std::result::Result<String, String> {
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
 pub fn run(
-    title: &str,
     width: i32,
     height: i32,
     state: AppState,
@@ -196,7 +195,10 @@ pub fn run(
         let created = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class_name,
-            &HSTRING::from(title),
+            // The bootstrap caption: the airlock replaces it with
+            // `app::title_text` before the first paint. APP_NAME, so a
+            // copied app has one less thing to spell.
+            &HSTRING::from(app::APP_NAME),
             WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0),
             CW_USEDEFAULT, // let Windows place it
             CW_USEDEFAULT,

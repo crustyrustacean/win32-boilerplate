@@ -955,9 +955,11 @@ c"
     #[test]
     fn the_header_shows_the_click_count() {
         let mut s = AppState::default();
-        assert_eq!(header_text(&s), "win32-boilerplate \u{2014} clicks: 0");
+        // APP_NAME is the crate's, so this is true for every app copied
+        // from this one - the test must not spell the name.
+        assert_eq!(header_text(&s), format!("{APP_NAME} \u{2014} clicks: 0"));
         handle_click(&mut s, 0, 0);
-        assert_eq!(header_text(&s), "win32-boilerplate \u{2014} clicks: 1");
+        assert_eq!(header_text(&s), format!("{APP_NAME} \u{2014} clicks: 1"));
     }
 
     #[test]

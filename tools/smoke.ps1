@@ -19,9 +19,17 @@
 # ---------------------------------------------------------------------------
 
 param(
-    [string]$Exe = "target\release\win32-boilerplate.exe",
+    # Both defaults derive from Cargo.toml's name, so a copied app has
+    # ONE thing to change here: the window class, which must match
+    # `CLASS` in src/win/instance.rs (and MUTEX, beside it).
+    [string]$Exe,
+    [string]$Class = "RustWin32Boilerplate",
     [string]$ShotDir = "target\smoke"
 )
+if (-not $Exe) {
+    $crate = (Select-String -Path Cargo.toml -Pattern '^name = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $Exe = "target\release\$crate.exe"
+}
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -52,7 +60,7 @@ public class S {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
       uint p; GetWindowThreadProcessId(h, out p);
-      if (p == pid) { var c = new StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "RustWin32Boilerplate") { found = h; return false; } }
+      if (p == pid) { var c = new StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "$Class") { found = h; return false; } }
       return true; }, IntPtr.Zero);
     return found;
   }
