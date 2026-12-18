@@ -5,6 +5,35 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [1.1.1] - 2026-12-17
+
+A readiness release, before the next project is copied from this
+one: "Starting your own app" now tells the truth.
+
+### Changed
+
+- **Four names derive from `APP_NAME`** (`43067f3`). The user-agent
+  (`http.rs` spelled the crate name in a `w!()`; it is wording a
+  server log shows, so it is the app's), `run()`'s bootstrap caption
+  (the `title` parameter is gone - the airlock replaces it with
+  `title_text` before the first paint anyway), and the header test
+  (asserts through `APP_NAME`, so it is true for any crate).
+- **The harness has one name to change.** The exe derives from
+  `Cargo.toml` as `gate.ps1` does; the window class is `$Class` at
+  the top of `smoke.ps1` - it was a string literal inside a C#
+  lambda on line 55.
+- **"Starting your own app" is a checklist** (`43067f3`), with the
+  grep that finds every spelling and a table of the five that cannot
+  derive (crate name, its underscore form, `CLASS`, `MUTEX`,
+  `$Class`), each with why. Two stale claims fixed: the class lives
+  in `instance.rs` only (1.0.3 moved it), and the test count at the
+  top of the README is now a description, not a number that drifts.
+- **"Delete the examples, keep the patterns."** A paragraph the README
+  was missing: the click counter and `File > Fetch example` are worked
+  examples of the state/handler/`Frame` and `Effect`/bridge shapes.
+  Read once, then delete - the next app has its own document and its
+  own slow work.
+
 ## [1.1.0] - 2026-12-17
 
 The icon release, backported from rusty-notepad 0.8.0. The icon ships
