@@ -221,13 +221,6 @@ pub fn rgb(c: win32_boilerplate::app::Rgba) -> (u8, u8, u8) {
     (c.0, c.1, c.2)
 }
 
-/// Two colours within 4 per channel: the same colour, as a capture
-/// reads it (anti-aliasing aside, a solid fill is exact; this allows
-/// the capture's rounding).
-pub fn near(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
-    a.0.abs_diff(b.0) <= 4 && a.1.abs_diff(b.1) <= 4 && a.2.abs_diff(b.2) <= 4
-}
-
 impl Bitmap {
     pub fn rgb(&self, x: i32, y: i32) -> (u8, u8, u8) {
         let i = ((y as usize) * (self.w as usize) + x as usize) * 4;
@@ -253,32 +246,6 @@ impl Bitmap {
             }
         }
         n
-    }
-
-    /// The bounding box of ink inside `r`, if any.
-    pub fn ink_bbox(&self, r: RECT, paper: (u8, u8, u8)) -> Option<RECT> {
-        let mut b: Option<RECT> = None;
-        for y in r.top.max(0)..r.bottom.min(self.h) {
-            for x in r.left.max(0)..r.right.min(self.w) {
-                if self.is_ink(x, y, paper) {
-                    b = Some(match b {
-                        None => RECT {
-                            left: x,
-                            top: y,
-                            right: x + 1,
-                            bottom: y + 1,
-                        },
-                        Some(b) => RECT {
-                            left: b.left.min(x),
-                            top: b.top.min(y),
-                            right: b.right.max(x + 1),
-                            bottom: b.bottom.max(y + 1),
-                        },
-                    });
-                }
-            }
-        }
-        b
     }
 
     /// The bounding box of pixels within `tol` of `colour` inside `r` -

@@ -352,21 +352,6 @@ impl App {
         self.child.try_wait().ok().flatten().is_none()
     }
 
-    /// The process's exit code, once it has exited.
-    pub fn exit_code(&mut self) -> Option<i32> {
-        self.child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|s| s.code().unwrap_or(-1))
-    }
-
-    /// WM_CLOSE, WITHOUT waiting for the exit: for the path where a dirty
-    /// document raises the triad and the scenario must answer it first.
-    pub fn post_close(&self) {
-        win::close(self.hwnd);
-    }
-
     /// The modal dialog our process owns, once it is up.
     pub fn expect_dialog(&self, what: &str) -> Result<HWND> {
         let pid = self.pid;

@@ -624,18 +624,9 @@ fn menu_matches_the_data() {
             app::MENUS.len()
         );
 
-        // The floor's hint format, mirrored (menu.rs: shortcut_text).
-        fn hint(s: &app::Shortcut) -> String {
-            let mut t = String::new();
-            if s.ctrl {
-                t.push_str("Ctrl+");
-            }
-            if s.shift {
-                t.push_str("Shift+");
-            }
-            t.push(s.key.to_ascii_uppercase());
-            t
-        }
+        // The floor's hint format, mirrored: win::shortcut_text, whose
+        // doc says why the mirror is on purpose.
+        let hint = |s: &app::Shortcut| win::shortcut_text(s.key, s.ctrl, s.shift);
 
         let mut last_id = 0u32;
         for (w, d) in top.iter().zip(app::MENUS.iter()) {
@@ -667,14 +658,14 @@ fn menu_matches_the_data() {
                 );
                 check!(
                     "{}: the row's label, then the hint",
-                    r.text == item.label && r.hint == item.shortcut.as_ref().map(hint),
+                    r.text == item.label && r.hint == item.shortcut.as_ref().map(&hint),
                     "{} > {:?}: window {:?} hint {:?}, declared {:?} hint {:?}",
                     d.name,
                     item.label,
                     r.text,
                     r.hint,
                     item.label,
-                    item.shortcut.as_ref().map(hint)
+                    item.shortcut.as_ref().map(&hint)
                 );
                 check!(
                     "{}: ids ascend with position",
