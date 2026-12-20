@@ -209,11 +209,7 @@ rules are written to survive the port.
 The README's *Directions* is the long version; this is the working
 one, in the order the need will be felt:
 
-- **Backport the Rust e2e harness from `rusty-notepad`.** Owed since
-  its harness plan's rule 6: `tests/support/` whole, the scenarios
-  adapted, and `tools/smoke.ps1` deleted in the same commit that makes
-  the gate's step 5 `cargo test --test e2e -- --ignored`. Watch the
-  name: `tests/smoke.rs` here is the *network* test.
+
 - **The encoding probe** (beyond BOM/CRLF), a real two-monitor DPI
   move, the COM file dialogs, the accent palette - the README's "the
   starter is still missing" list, in that order.
