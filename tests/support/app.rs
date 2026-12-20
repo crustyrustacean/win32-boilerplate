@@ -255,6 +255,12 @@ impl App {
         self.child.id()
     }
 
+    /// The main window's handle, for the `win::` readers a scenario
+    /// calls directly (`menu_rows`, `capture`).
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     pub fn title(&self) -> String {
         win::text(self.hwnd)
     }

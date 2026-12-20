@@ -599,3 +599,96 @@ fn save_and_open() {
         Ok(())
     });
 }
+
+/// The menu the window CARRIES is the menu the app DECLARED: read back
+/// row by row: bar labels, row labels, ids, shortcut hints, separators,
+/// read back against `app::MENUS`. And the ids ASCEND with position: the floor
+/// numbers items by their place in the flattened list, which is the
+/// contract `id_of` and `app::command` both rely on. This is the claim
+/// a posted `WM_COMMAND` id can never make: every other scenario says
+/// "id N does X"; this one says "the thing the user clicks IS id N".
+///
+/// The hint's format is the floor's (`menu.rs: shortcut_text`, private);
+/// mirrored here so a change to either side fails this scenario.
+#[test]
+#[ignore]
+fn menu_matches_the_data() {
+    support::run("menu matches the data", || {
+        let mut app = App::launch(&[])?;
+        let top = win::menu_rows(app.hwnd())?;
+        check!(
+            "as many top-level menus as declared",
+            top.len() == app::MENUS.len(),
+            "window: {}, declared: {}",
+            top.len(),
+            app::MENUS.len()
+        );
+
+        // The floor's hint format, mirrored (menu.rs: shortcut_text).
+        fn hint(s: &app::Shortcut) -> String {
+            let mut t = String::new();
+            if s.ctrl {
+                t.push_str("Ctrl+");
+            }
+            if s.shift {
+                t.push_str("Shift+");
+            }
+            t.push(s.key.to_ascii_uppercase());
+            t
+        }
+
+        let mut last_id = 0u32;
+        for (w, d) in top.iter().zip(app::MENUS.iter()) {
+            check!(
+                "bar label",
+                w.label == d.name,
+                "window {:?}, declared {:?}",
+                w.label,
+                d.name
+            );
+            check!(
+                "{}: as many rows as declared",
+                w.rows.len() == d.items.len(),
+                "{}: window {}, declared {}",
+                d.name,
+                w.rows.len(),
+                d.items.len()
+            );
+            for (r, item) in w.rows.iter().zip(d.items.iter()) {
+                let id = id_of(item.command);
+                check!(
+                    "{}: the row carries its command's id",
+                    r.id == id && !r.separator,
+                    "{} > {:?}: window id {}, declared {}",
+                    d.name,
+                    item.label,
+                    r.id,
+                    id
+                );
+                check!(
+                    "{}: the row's label, then the hint",
+                    r.text == item.label && r.hint == item.shortcut.as_ref().map(hint),
+                    "{} > {:?}: window {:?} hint {:?}, declared {:?} hint {:?}",
+                    d.name,
+                    item.label,
+                    r.text,
+                    r.hint,
+                    item.label,
+                    item.shortcut.as_ref().map(hint)
+                );
+                check!(
+                    "{}: ids ascend with position",
+                    r.id > last_id,
+                    "{} > {:?}: id {} after {}",
+                    d.name,
+                    item.label,
+                    r.id,
+                    last_id
+                );
+                last_id = r.id;
+            }
+        }
+        app.close()?;
+        Ok(())
+    });
+}
