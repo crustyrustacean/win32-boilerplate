@@ -793,3 +793,63 @@ fn status_bar() {
         Ok(())
     });
 }
+
+/// The theme follows the system, and the chrome follows the theme.
+/// Flips the registry the way Settings does, announces it the way
+/// Windows does (WM_SETTINGCHANGE, "ImmersiveColorSet"), and reads back
+/// what the app CONTROLS: the paper it paints, the status strip's
+/// colour, and the dark-mode attribute it sends DWM ([PAIN] #38: the
+/// dark-to-light flip once left the title bar dark). `AppModeGuard`
+/// restores the user's setting on drop, pass or fail. Rule 12: if the
+/// paper never changes, look at the desktop before the code.
+#[test]
+#[ignore]
+fn theme_follows_system() {
+    support::run("theme follows system", || {
+        let _guard = support::theme::AppModeGuard::capture();
+        let Some(original_light) = _guard.original() else {
+            eprintln!("SKIP: AppsUseLightTheme is not set");
+            return Ok(());
+        };
+        let app = App::launch(&[])?;
+        let want_dark = !original_light;
+        let before = app.require_palette()?;
+        check!(
+            "the app starts in the system's mode",
+            app.chrome_dark() == Some(want_dark),
+            "registry says light={original_light}, chrome_dark={:?}",
+            app.chrome_dark()
+        );
+
+        support::theme::set_app_mode_light(!original_light)?;
+        support::theme::broadcast_change();
+
+        // The palette, the chrome attribute, and the strip - all three.
+        let (after, chrome, strip) = wait_for("the palette to flip", secs(5), || {
+            let after = app.palette().ok()??;
+            let chrome = app.chrome_dark()?;
+            let b = win::capture(app.hwnd()).ok()?;
+            let strip = b.rgb(b.w / 2, b.h - 1);
+            (chrome == !want_dark && after != before && strip == win::rgb(after.header))
+                .then_some((after, chrome, strip))
+        })?;
+        check!(
+            "the paper is the other palette's",
+            after != before,
+            "before {before:?}, after {after:?}"
+        );
+        check!(
+            "the chrome followed the palette",
+            chrome == !want_dark,
+            "wanted {}, got {chrome}",
+            !want_dark
+        );
+        check!(
+            "the status strip repainted in the new theme's chrome",
+            strip == win::rgb(after.header),
+            "strip {strip:?}, wanted {:?}",
+            win::rgb(after.header)
+        );
+        Ok(())
+    });
+}
