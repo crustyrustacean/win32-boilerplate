@@ -15,8 +15,8 @@
 mod support;
 
 use support::win;
-use support::{App, secs, wait_for};
-use win32_boilerplate::app::{DARK, LIGHT};
+use support::{App, id_of, secs, wait_for};
+use win32_boilerplate::app::{Command, DARK, LIGHT};
 use windows::Win32::Foundation::RECT;
 
 /// The harness testing itself: the capture is the client area at the
@@ -124,6 +124,89 @@ fn harness_capture_is_the_client_area() {
         );
 
         app.close()?;
+        Ok(())
+    });
+}
+
+/// The window exists, is titled from state, carries ITS OWN icon on the
+/// class, and a fetch is visible in the title from start to finish.
+///
+/// The icons: `GCLP_HICON` / `GCLP_HICONSM` are the class's, and must be
+/// set and must not be the system default ([PAIN] #48: `WM_GETICON`
+/// reports window icons only, and truthfully says "none" here). The
+/// check is that the RESOURCE PIPELINE works, so it has teeth even while
+/// the icon is a placeholder.
+///
+/// The fetch is the one scenario that needs the network (example.com):
+/// the title carries ` (fetching...)` while it is in flight and `*`
+/// once the body is the document. The busy title may be gone before the
+/// first poll - example.com is fast - so "visible" is: busy, OR already
+/// done. Two waits, two names, so a dead network reads as "the fetch to
+/// start", not as a mystery. The document is dirty afterwards, so the
+/// close answers the question.
+#[test]
+#[ignore]
+fn launch_and_title() {
+    support::run("launch and title", || {
+        let mut app = App::launch(&[])?;
+        check!(
+            "a fresh document is titled Untitled",
+            app.title() == "Untitled",
+            "got '{}'",
+            app.title()
+        );
+
+        let (big, small) = win::class_icons(app.hwnd);
+        let default = win::default_icon();
+        check!(
+            "the window class has a large icon, and it is ours",
+            big != 0 && big != default,
+            "GCLP_HICON is {}",
+            if big == 0 {
+                "null"
+            } else {
+                "the system default"
+            }
+        );
+        check!(
+            "the window class has a small icon, and it is ours",
+            small != 0 && small != default,
+            "GCLP_HICONSM is {}",
+            if small == 0 {
+                "null"
+            } else {
+                "the system default"
+            }
+        );
+
+        app.command(id_of(Command::Fetch));
+        let busy = wait_for(
+            "the fetch to start (busy) or finish (dirty)",
+            secs(10),
+            || {
+                let t = app.title();
+                (t == "Untitled* (fetching...)" || t == "Untitled*").then_some(t)
+            },
+        )?;
+        eprintln!("  fetch first seen as: {busy:?}");
+        check!(
+            "the fetch is dirty or busy, never clean",
+            busy != "Untitled",
+            "got '{busy}'"
+        );
+        wait_for(
+            "the fetch to finish (the busy title to go)",
+            secs(15),
+            || (app.title() == "Untitled*").then_some(()),
+        )?;
+
+        let status = app.discard_and_close()?;
+        check!(
+            "a dirty document closes cleanly after No",
+            status.code() == Some(0),
+            "exit code {:?}",
+            status.code()
+        );
         Ok(())
     });
 }
