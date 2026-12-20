@@ -18,6 +18,7 @@ use support::win;
 use support::{App, id_of, secs, wait_for};
 use win32_boilerplate::app::{Command, DARK, LIGHT};
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
 
 /// The harness testing itself: the capture is the client area at the
 /// client's size, the paper is a palette colour, and the click marker
@@ -207,6 +208,77 @@ fn launch_and_title() {
             "exit code {:?}",
             status.code()
         );
+        Ok(())
+    });
+}
+
+/// Dirty the document (a fetch - the only way, in this app), then File >
+/// New must ASK: the triad, not a silent clear. While the box is up, a
+/// second New and an Open are both REFUSED - one question wins ([PAIN]
+/// #27: the box pumps messages, so the menu works under it). Cancel
+/// keeps the document; No discards it.
+///
+/// The "no second box / no Open dialog" check is a NEGATIVE, and a fence
+/// cannot prove a negative: `sync()` returns from inside the first box's
+/// message loop. So it is given time, and the sleep says why.
+#[test]
+#[ignore]
+fn unsaved_triad() {
+    support::run("unsaved changes: the triad, and reentrancy", || {
+        let mut app = App::launch(&[])?;
+        app.command(id_of(Command::Fetch));
+        app.wait_dirty()?;
+        wait_for("the fetch to finish", secs(15), || {
+            (!app.title().contains("fetching")).then_some(())
+        })?;
+
+        app.command(id_of(Command::New));
+        let d = app.expect_dialog("New on a dirty document to ask")?;
+        check!(
+            "the question names the document",
+            win::dialog_text(d).contains("Save changes to Untitled"),
+            "got {:?}",
+            win::dialog_text(d)
+        );
+        let buttons = win::dialog_buttons(d);
+        check!(
+            "the question is the triad (Yes / No / Cancel)",
+            buttons.len() == 3,
+            "{buttons:?}"
+        );
+
+        // While the box is up: New and Open must both be refused.
+        app.command(id_of(Command::New));
+        app.command(id_of(Command::Open));
+        // ABOUT TIME: a negative cannot be fenced (see the doc comment).
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        check!(
+            "the first box is still up",
+            !win::gone(d),
+            "a second request closed it"
+        );
+        check!(
+            "no second box, no Open dialog while the box is up",
+            win::dialogs(app.pid()).len() == 1,
+            "{:?}",
+            win::dialogs(app.pid()).len()
+        );
+        win::press(d, IDCANCEL.0 as u32)?;
+        app.wait_dirty()?;
+        check!("Cancel keeps the window", app.alive(), "it exited");
+
+        app.command(id_of(Command::New));
+        let d = app.expect_dialog("New on a dirty document to ask, again")?;
+        win::press(d, IDNO.0 as u32)?;
+        app.wait_clean()?;
+        check!(
+            "No discards: the document is Untitled, clean",
+            app.title() == "Untitled",
+            "got '{}'",
+            app.title()
+        );
+
+        app.close()?;
         Ok(())
     });
 }
