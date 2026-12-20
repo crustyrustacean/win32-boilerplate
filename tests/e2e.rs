@@ -723,3 +723,73 @@ fn idle_is_idle() {
         Ok(())
     });
 }
+
+/// The status strip is where the theme says, in the theme's colours:
+/// the bottom 24 DIPs are `theme.header`, a one-DIP rule in
+/// `header_text` runs along its top edge, the paper stops above it, and
+/// the panes have ink. `STATUS_HEIGHT` is private to d2d.rs; the 24
+/// here mirrors it, and this scenario fails if either moves.
+#[test]
+#[ignore]
+fn status_bar() {
+    support::run("status strip: where, what colour, with ink", || {
+        let mut app = App::launch(&[])?;
+        let theme = app.require_palette()?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        // STATUS_HEIGHT (d2d.rs), in pixels.
+        let strip = (24.0 * scale).round() as i32;
+        let b = win::capture(app.hwnd())?;
+        let rule = (b.h - strip, b.h - strip + 1);
+
+        let strip_body = (rule.1, b.h);
+        let paper = (0, b.h - strip - 2);
+
+        check!(
+            "the strip's bottom row is the chrome colour",
+            b.rgb(b.w / 2, b.h - 1) == win::rgb(theme.header),
+            "{:?}, wanted {:?}",
+            b.rgb(b.w / 2, b.h - 1),
+            win::rgb(theme.header)
+        );
+        check!(
+            "the row just above the strip is paper",
+            b.rgb(b.w / 2, paper.1) == win::rgb(theme.paper),
+            "{:?}, wanted {:?}",
+            b.rgb(b.w / 2, paper.1),
+            win::rgb(theme.paper)
+        );
+        let rule_row = b.count_ink(
+            windows::Win32::Foundation::RECT {
+                left: 0,
+                top: rule.0,
+                right: b.w,
+                bottom: rule.1,
+            },
+            win::rgb(theme.header),
+        );
+        check!(
+            "a rule in header_text runs the strip's top edge",
+            rule_row as i32 == b.w,
+            "{} of {} px differ from the chrome",
+            rule_row,
+            b.w
+        );
+        let third = b.w / 3;
+        let ink = b.count_ink(
+            windows::Win32::Foundation::RECT {
+                left: 0,
+                top: strip_body.0,
+                right: third,
+                bottom: strip_body.1,
+            },
+            win::rgb(theme.header),
+        );
+        check!(
+            "the left pane has ink",
+            ink > 40,
+            "{ink} px in the left third of the strip"
+        );
+        app.close()?;
+        Ok(())
+    });
+}
