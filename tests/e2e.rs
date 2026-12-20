@@ -692,3 +692,34 @@ fn menu_matches_the_data() {
         Ok(())
     });
 }
+
+/// An idle window paints nothing: no WM_PAINT storm. The app is up and
+/// ready (a condition - `launch` waits for it), then its CPU time over
+/// two seconds is read from the kernel. A storming paint loop is ~90
+/// frames/s of Direct2D work - hundreds of ms over 2 s. An idle app
+/// wakes for nothing: a few ms at most. The 2 s IS the measurement, so
+/// it is the one sleep here that is about time.
+#[test]
+#[ignore]
+fn idle_is_idle() {
+    support::run("idle window paints nothing", || {
+        let mut app = App::launch(&[])?;
+        // Let the first paint and the title settle into the steady state
+        // before the clock starts: a fence, not a sleep.
+        app.sync();
+        let t0 = win::process_cpu_ms(app.pid())?;
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let cpu = win::process_cpu_ms(app.pid())? - t0;
+        // A bool, not a float compare: `check!` negates its condition, and
+        // clippy refuses `!(a < b)` on partially ordered types.
+        let quiet = cpu < 60.0;
+        check!(
+            "idle CPU under 2 s is negligible",
+            quiet,
+            "used {} ms of CPU while idle",
+            cpu.round()
+        );
+        app.close()?;
+        Ok(())
+    });
+}
