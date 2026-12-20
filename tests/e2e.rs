@@ -16,7 +16,7 @@ mod support;
 
 use support::win;
 use support::{App, id_of, secs, wait_for};
-use win32_boilerplate::app::{Command, DARK, LIGHT};
+use win32_boilerplate::app::{self, Command, DARK, LIGHT};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
 
@@ -279,6 +279,61 @@ fn unsaved_triad() {
         );
 
         app.close()?;
+        Ok(())
+    });
+}
+
+/// Help > About: a pure command - `handle_command` returns
+/// `Effect::Report(about())` and the floor shows it - reaches the real
+/// window. The title and the body's two facts are the app's own words,
+/// imported from `app::about()`, so this cannot drift from what is shown.
+#[test]
+#[ignore]
+fn about_box() {
+    support::run("about box", || {
+        let mut app = App::launch(&[])?;
+        let notice = app::about();
+        app.command(id_of(Command::About));
+        let d = app.expect_dialog("the About box")?;
+        let (got, wanted) = (win::text(d), notice.title.clone());
+        check!(
+            "the About box is titled as the app worded it",
+            got == wanted,
+            "got {got:?}, wanted {wanted:?}"
+        );
+        let body = win::dialog_text(d);
+        check!(
+            "the body names the app and the version",
+            body.contains(app::APP_NAME) && body.contains(env!("CARGO_PKG_VERSION")),
+            "got {body:?}"
+        );
+        let buttons = win::buttons(d);
+        check!(
+            "it only acknowledges: one button",
+            buttons.len() == 1,
+            "{buttons:?}"
+        );
+        win::press_only_button(d)?;
+        app.close()?;
+        Ok(())
+    });
+}
+
+/// A clean document closes on WM_CLOSE without asking, exit code 0.
+/// "No dialog" is a negative, but here the process EXITING is the
+/// condition: a question would hold it open, and `close` would time out.
+#[test]
+#[ignore]
+fn clean_close() {
+    support::run("clean document closes without a prompt", || {
+        let mut app = App::launch(&[])?;
+        let status = app.close()?;
+        check!(
+            "exited cleanly",
+            status.code() == Some(0),
+            "exit code {:?}",
+            status.code()
+        );
         Ok(())
     });
 }

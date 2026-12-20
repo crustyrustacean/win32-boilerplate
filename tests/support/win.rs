@@ -630,10 +630,56 @@ pub fn dialog_text(h: HWND) -> String {
 /// The buttons of a MessageBox as (control id, label) - "Yes", "No",
 /// "Cancel", "OK" in whatever language Windows is running.
 pub fn dialog_buttons(h: HWND) -> Vec<(u32, String)> {
-    [IDYES, IDNO, IDCANCEL, IDOK]
+    [IDOK, IDCANCEL, IDYES, IDNO]
         .into_iter()
         .filter_map(|id| child_text(h, id.0).map(|t| (id.0 as u32, t)))
         .collect()
+}
+
+/// The buttons of `h` by CLASS: every child whose class is "Button",
+/// as (control id, label). `dialog_buttons` knows the four MessageBox
+/// ids; this asks the dialog what it has.
+pub fn buttons(h: HWND) -> Vec<(u32, String)> {
+    // SAFETY: `EnumChildWindows` with an out-param that outlives the call;
+    // the callback reads window properties only.
+    unsafe {
+        let mut found = Vec::<(u32, String)>::new();
+        let _ = EnumChildWindows(
+            Some(h),
+            Some(cb_buttons),
+            LPARAM(&mut found as *mut _ as isize),
+        );
+        found
+    }
+}
+
+unsafe extern "system" fn cb_buttons(c: HWND, l: LPARAM) -> windows::core::BOOL {
+    // SAFETY: `l` is the `&mut Vec` the caller pinned for the enumeration.
+    let found = unsafe { &mut *(l.0 as *mut Vec<(u32, String)>) };
+    // SAFETY: `c` is a live child HWND.
+    unsafe {
+        if class_name(c) == "Button" {
+            found.push((GetDlgCtrlID(c) as u32, text(c)));
+        }
+    }
+    true.into()
+}
+
+/// Press the ONLY button of a one-button box, whichever id Windows gave
+/// it, and wait for the box to close. The id is read, not assumed: on
+/// current Windows an `MB_OK` MessageBox's single button carries
+/// IDCANCEL (2), not IDOK (1) - a posted `WM_COMMAND(IDOK)` names a
+/// control the box does not have, and the box stays up forever. (Found
+/// by `dump_children` on the About box; the Yes/No/Cancel triad carries
+/// its documented ids and `press` works on it.)
+pub fn press_only_button(h: HWND) -> super::app::Result<()> {
+    let ids: Vec<u32> = buttons(h).into_iter().map(|b| b.0).collect();
+    match ids.as_slice() {
+        [id] => press(h, *id),
+        _ => Err(super::app::Failure(format!(
+            "expected one button, found {ids:?}"
+        ))),
+    }
 }
 
 /// The file-name Edit of an open file dialog. `[PAIN] #54`: the
