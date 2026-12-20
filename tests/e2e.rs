@@ -508,3 +508,94 @@ fn new_forgets_the_files_layout() {
         Ok(())
     });
 }
+
+/// Save As to a new path: what layout does the new file get? Launch on
+/// a BOM + CRLF file; Fetch (the document is now unnamed and dirty -
+/// the only route to a new path, since New empties it); Save, which is
+/// Save As; name a new path. The new file is the NEW-FILE layout - no
+/// BOM, CRLF - NOT the old file's: the fetched body came from no file,
+/// and [PAIN] #40's rule is that a document takes the shape of the file
+/// it was READ from, which this one was not. (The scenario was written
+/// expecting the old layout to carry; the run said otherwise, and
+/// airlock.rs:425 agrees.) The old file is untouched. The title follows.
+/// The app launches on the new file.
+///
+/// Network-dependent: the content is example.com's.
+#[test]
+#[ignore]
+fn save_and_open() {
+    support::run("save as to a new path takes the new-file layout", || {
+        let scratch = Scratch::new("saveas")?;
+        let a = scratch.path("a.txt");
+        let b = scratch.path("b.txt");
+        let a_bytes = b"\xef\xbb\xbfold\r\n";
+        std::fs::write(&a, a_bytes)?;
+        let mut app = App::launch(&[a.as_os_str()])?;
+        check!(
+            "launched on a",
+            app.title() == "a.txt",
+            "got {:?}",
+            app.title()
+        );
+
+        app.command(id_of(Command::Fetch));
+        wait_for("the fetch to finish (dirty, not busy)", secs(15), || {
+            (app.title() == "Untitled*").then_some(())
+        })?;
+
+        app.command(id_of(Command::Save));
+        let d = app.expect_dialog("Save As for the fetched document")?;
+        let edit = wait_for("the Save As Edit", secs(5), || {
+            win::file_dialog_edit(app.pid())
+        })?;
+        win::file_dialog_answer(d, edit, &b.to_string_lossy())?;
+        wait_for("b to be written", secs(5), || std::fs::read(&b).ok())?;
+
+        let b_bytes = std::fs::read(&b)?;
+        check!(
+            "b is the new-file layout: NO BOM",
+            !b_bytes.starts_with(b"\xef\xbb\xbf"),
+            "{} bytes, starts {:?}",
+            b_bytes.len(),
+            &b_bytes[..b_bytes.len().min(3)]
+        );
+        check!(
+            "b's line endings are CRLF",
+            b_bytes
+                .iter()
+                .enumerate()
+                .all(|(i, &c)| c != b'\n' || (i > 0 && b_bytes[i - 1] == b'\r')),
+            "{:?}",
+            &b_bytes[..b_bytes.len().min(40)]
+        );
+        check!(
+            "b holds the fetched body, not a's text",
+            !b_bytes.ends_with(b"old\r\n"),
+            "{:?}",
+            &b_bytes[..b_bytes.len().min(40)]
+        );
+        check!(
+            "title follows to b, clean",
+            app.title() == "b.txt",
+            "got {:?}",
+            app.title()
+        );
+        check!(
+            "a is untouched",
+            std::fs::read(&a)? == a_bytes,
+            "{:?}",
+            std::fs::read(&a)?
+        );
+        app.close()?;
+
+        let mut app = App::launch(&[b.as_os_str()])?;
+        check!(
+            "the app launches on b",
+            app.title() == "b.txt",
+            "got {:?}",
+            app.title()
+        );
+        app.close()?;
+        Ok(())
+    });
+}
