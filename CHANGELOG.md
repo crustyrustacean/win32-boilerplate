@@ -5,6 +5,53 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [Unreleased]
+
+The Rust e2e harness, backported from rusty-notepad. The gate's step 5
+is `cargo test --test e2e`; `tools/smoke.ps1` is gone. And the harness
+found a bug on its first day that no test had ever looked for.
+
+### Fixed
+
+- **The header and status strips were never drawn** (`b987776`,
+  [PAIN] #52). Five `FillRectangle` calls used `right: f32::MAX` for
+  "as wide as the window"; on some drivers a rect with an infinite edge
+  is culled whole. For two releases the window rendered paper, text
+  and the click marker, and nothing else. The fix is what the rect
+  meant: `frame_width`.
+
+### Changed
+
+- **The window harness is Rust** (`a1620a9` .. `60d9ebe`). Twelve
+  scenarios in `tests/e2e.rs` drive the release exe: title, class
+  icons, the fetch end to end, the unsaved triad and the reentrancy
+  rule, About, single instance and the dirty-gated handoff, the BOM
+  leak, Save As to a new path, the menu read back row by row against
+  `app::MENUS`, idle CPU, clean close, the theme flip (palette, chrome
+  attribute, strip - all three), and the status strip's pixels.
+  `tests/support/` is one `App` per scenario, killed on drop. Every
+  wait is a condition with a name. `E2E_REPEAT=N` for a timing claim:
+  120/120 quiet (109 s), 120/120 under a 20-core busy loop (716 s).
+- **`tools/smoke.ps1` deleted**, in the commit that made the gate's
+  step 5 the Rust harness, so no tree ever had both. `-SkipSmoke` is
+  `-SkipE2E`.
+- **Harness findings along the way.** An `MB_OK` MessageBox's single
+  button carries `IDCANCEL`, not `IDOK`, on current Windows - a posted
+  `WM_COMMAND(IDOK)` leaves the box up forever; the harness now reads
+  the buttons a dialog has instead of assuming their ids. The menu
+  scenario's sabotage (`next_id` restarted per menu) is the
+  "second menu restarted the counter" bug, caught as `Help > About:
+  window id 1, declared 6`.
+- **AGENTS.md** carries the mtime trap under *Run against the current
+  binary*: a file copied back from a backup keeps its old mtime, cargo
+  skips the rebuild, and the tree reads clean while the binary is
+  still the sabotage.
+
+### Added
+
+- `[dev-dependencies]`: the `windows` features the harness needs
+  (`Xps` for `PrintWindow`, `Com`, `Memory`, `Ole`). The shipped
+  binary pays for none of it.
 ## [1.1.1] - 2026-12-17
 
 A readiness release, before the next project is copied from this

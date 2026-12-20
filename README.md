@@ -18,8 +18,8 @@ and every Win32 surprise has a number ([PAIN] #1-#45).
 ```
 cargo run --release                 # opens the window; try the File menu
 cargo test                          # app logic and text layout, no window needed
-powershell -File tools/gate.ps1     # the gate: fmt, clippy, test, build, smoke
-                                    # (the pre-push hook runs this; -SkipSmoke for the fast path)
+powershell -File tools/gate.ps1     # the gate: fmt, clippy, test, build, e2e
+                                    # (the pre-push hook runs this; -SkipE2E for the fast path)
 ```
 
 The architecture is one rule: **the app decides; the floor acts.** `app.rs`
@@ -489,12 +489,15 @@ cargo test --test smoke -- --ignored --nocapture
 
 ### Two kinds of test
 
-The smoke harness looks at *pixels* where it must: the click-marker scenario
+The e2e harness looks at *pixels* where it must: the capture self-test
 prints the window with `PrintWindow(PW_RENDERFULLCONTENT)` - not a screen
 capture, which once caught the terminal sitting on top of the app - crops to
 the client area, and measures the marker's bounding box against the click.
 Sampling a single pixel would have been right for the wrong reason: at
 125% the 60-DIP bug shifts by 75 px and the window frame is ~72 px tall.
+The screen capture is kept beside it as rule 12's cross-check, for the
+day `PrintWindow` lies - and the day came: it is how [PAIN] #52 was
+confirmed to be the app and not the harness.
 
 `cargo test` is the windowless layer: every rule in `app.rs`, the URL
 splitter, the DWrite layout geometry - fast, deterministic, no desktop.
@@ -504,34 +507,44 @@ drawn; a Cancel that discarded, because a match guard's `false` fell
 through to the next arm - [PAIN] #28). Both were only visible on the
 real window.
 
-So there is a second layer, `tools/smoke.ps1`, which drives the actual
-window: launches it, posts menu commands, finds and answers dialogs, and
-asserts what the user would see - the window *title* (the app publishes
-document / dirty / busy there, `app::title_text`), dialog boxes by
-title, and the file Save writes. It never asserts on pixels; a
-screenshot on failure is for a human.
+So there is a second layer, `tests/e2e.rs` - twelve scenarios that drive
+the actual window: launch it, post menu commands *by the id the app's own
+`MENUS` gives them*, find and answer dialogs, save files and read the
+bytes back, and assert what the user would see - the window *title* (the
+app publishes document / dirty / busy there, `app::title_text`), dialog
+boxes by title and by the buttons they actually carry, the menu read
+back row by row against `app::MENUS`, the palette and the chrome
+attribute on a theme flip, the status strip's colour, and the click
+marker's pixels. Every wait is for a condition; the only sleeps are the
+ones whose claim is about time (idle CPU, and negatives that say why).
+`tests/support/` is the plumbing - one `App` per scenario, killed on
+drop - and `E2E_REPEAT=N` runs each scenario N times for a timing claim.
 
 ```
-cargo build --release && powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
+cargo build --release && cargo test --test e2e -- --ignored --nocapture
 ```
 
 It drives the release build (`target/release/`, which is what ships, and
-what the gate builds), so build that first. It needs a visible desktop
-session, so it is not part of `cargo test` -
-which is exactly why it is a separate command and not an afterthought.
+what the gate builds), so build that first. It needs an unlocked desktop
+- a locked one composites nothing, and every pixel check reads black -
+so it is `#[ignore]`d and not part of `cargo test`, which is exactly why
+it is a separate command and not an afterthought. Three scenarios depend
+on example.com (this app has no keyboard input, so a fetch is the only
+way to make a document dirty); the harness splits "never started" from
+"never finished" so a dead network reads as itself.
 
 ### The gate, and the hook that runs it
 
 `tools/gate.ps1` is the five checks every release commit records, as one
 command: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo
-test`, `cargo build --release`, then the smoke harness. Nothing leaves
+test`, `cargo build --release`, then the e2e harness. Nothing leaves
 the machine until it passes: `.githooks/pre-push` runs it on every push
 and refuses the push when it fails. `git push --no-verify` is git's own
 override, for the day the desktop is in a state the harness cannot
 drive; the script says so when it refuses, so the escape stays visible.
 
 The hook is a three-line shim; the script is the gate. Run it by hand
-before a commit if you like (`-SkipSmoke` for steps 1-4). Both paths are
+before a commit if you like (`-SkipE2E` for steps 1-4). Both paths are
 the same file, so there is no "what did the hook do" question.
 
 The gate is one step of the loop a change goes around - do it, gate
@@ -677,7 +690,7 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 48 | `WM_GETICON` reports only **window**-level icons (`WM_SETICON`) and returns 0 for a class icon - by design. A check that asks the window "do you have an icon?" gets a truthful `no` for every app that sets `hIcon` on the class, which is every app | `tools/smoke.ps1` (notepad) | **fixed**: the check reads `GCLP_HICON` / `GCLP_HICONSM` from the class instead. Documented in `icon.rs`'s header so the next test does not rediscover it |
 | 49 | SVG: a **gradient stroke on a zero-height `<line>`** is degenerate and paints nothing - Chrome and Inkscape agree, and neither warns. The icon's writing lines vanished twice before the cause was found | `assets/icon.svg` (notepad) | **fixed**: the lines are `<rect>`s with a height, which a gradient can cross. Noted where the next drawing will be edited |
 | 50 | `embed-resource` resolves `.rc` paths **relative to the `.rc` file's directory**, not the crate root, so `"assets/icon.ico"` from a `res/app.rc` is `res/assets/icon.ico` - and `rc.exe` fails with `Cannot open filename` that names neither directory | `res/app.rc`, `build.rs` (notepad) | **fixed**: `"../assets/icon.ico"`, and the `.rc`'s comment says which directory is meant |
-| 51 | `Process.MainWindowHandle` is non-zero the moment `CreateWindowExW` returns - **before** the first `WM_SIZE` and the first paint. A harness that returns from "wait for the window" on that, then sleeps a fixed 700 ms and captures, is racing the window's own sizing: the crop came back 782x453 one second and 982x553 the next, and a pixel check at "client height - 8" read paper where the status strip would be. Passed 1 run in 3 on one OS build, 3 in 3 the day before - the sleep was enough yesterday and a race today | `tools/smoke.ps1` (both repos) | **fixed**: `Wait-Ready` polls `GetClientRect` until it is non-empty and unchanged across two reads, and `Start-App` returns only then. Red-first: with the call stubbed out, the original failure reproduces (1 in 3); with it, 3 in 3 green, both repos. Found by the gate, on a refactor that changed nothing the harness could see |
+| 51 | `Process.MainWindowHandle` is non-zero the moment `CreateWindowExW` returns - **before** the first `WM_SIZE` and the first paint. A harness that returns from "wait for the window" on that, then sleeps a fixed 700 ms and captures, is racing the window's own sizing: the crop came back 782x453 one second and 982x553 the next, and a pixel check at "client height - 8" read paper where the status strip would be. Passed 1 run in 3 on one OS build, 3 in 3 the day before - the sleep was enough yesterday and a race today | `tools/smoke.ps1`, when it was the harness | **fixed**: `Wait-Ready` polled `GetClientRect` until it was non-empty and unchanged across two reads, and `Start-App` returned only then. Red-first: with the call stubbed out, the original failure reproduces (1 in 3); with it, 3 in 3 green, both repos. Found by the gate, on a refactor that changed nothing the harness could see. The Rust harness keeps the second half as `App::wait_ready` (`tests/support/app.rs`) - and measured, honestly, that this harness never runs the race: its first wait requires a visible, TITLED window, which is already past the first `WM_SIZE` |
 | 52 | A Direct2D `FillRectangle` whose right edge is `f32::MAX` is **culled whole** on some drivers - not clipped to the window, drawn NOTHING. Five rects here used it for "as wide as the window": the header strip, the body, the document background, the status strip and its rule. The window rendered paper, text and the click marker, and nothing else - and no test looked at those strips for two releases (`smoke.ps1` checked paper and marker; the capture self-test, the same). The e2e `status_bar` scenario found it on its first run: zero chrome-coloured pixels in any row, confirmed by the screen capture as well as `PrintWindow`. The fix is what the rect MEANT: `right: frame_width` | `win/d2d.rs` (one comment, five rects) | **fixed**: all five rects end at `frame_width`. Red-first by the hypothesis test itself: one rect changed, the header rendered (`982/982` chrome pixels per row) while the other four stayed invisible; all five changed, 11/11 scenarios green |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
@@ -808,8 +821,9 @@ cd my-app
 #   and its [build-dependencies] (embed-resource, for the icon)
 # copy src/, plus the [[bin]] and [profile.release] blocks
 # copy build.rs, res/ and assets/ (the icon pipeline)
-# copy tools/smoke.ps1, tools/gate.ps1, tools/render-icon.sh, tools/icopack,
-#   and .githooks/pre-push
+# copy tests/ whole - e2e.rs and support/ are the window harness - and
+#   Cargo.toml's [dev-dependencies] with them
+# copy tools/gate.ps1, tools/render-icon.sh, tools/icopack, and .githooks/pre-push
 # git config core.hooksPath .githooks
 # delete .git-blame-ignore-revs (it names this repo's fmt commit)
 ```
@@ -821,10 +835,10 @@ finds all of them, and should find **nothing** when you are done:
 | What | Where | Notes |
 |---|---|---|
 | The crate name | `Cargo.toml` (`name`, and `[[bin]]` if present) | `cargo new` already set the `[package]` one; the `[[bin]]` block may still say the old name |
-| The crate name, with underscores | `src/bin/main.rs` and `tests/smoke.rs` (`win32_boilerplate::`) | Rust's spelling of the same name; nothing derives it for you |
+| The crate name, with underscores | `src/bin/main.rs`; `tests/smoke.rs`; `tests/e2e.rs`, `tests/support/app.rs` and `tests/support/win.rs` (`win32_boilerplate::`) | Rust's spelling of the same name in every `use`; nothing derives it for you |
 | The window class | `CLASS` in `src/win/instance.rs` | Must be unique on the machine: the single-instance handoff finds the window by it |
 | The mutex | `MUTEX` in `src/win/instance.rs` | Must be unique too: two apps sharing it refuse to run at the same time |
-| The harness's class | `$Class` at the top of `tools/smoke.ps1` | Must equal `CLASS`; the harness finds the window the same way the handoff does |
+| The harness's class | `CLASS` in `tests/support/app.rs` | Must equal `CLASS` in `instance.rs`; the harness finds the window the same way the handoff does. `instance::CLASS` is `pub(super)`, so the harness cannot import it and spells it once |
 
 Everything else is **already the crate's**: the title bar, the About box,
 the user-agent and the header all read `APP_NAME` (`env!("CARGO_PKG_NAME")`),

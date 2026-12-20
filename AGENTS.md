@@ -45,8 +45,8 @@ comment" is how a stale comment ships.
   finished. The short form: `app` never names a window, `win` never
   words a message. Words are `describe()`'s - an `Incident` goes in,
   an `AppError` comes out, and the test reads the sentence.
-- **Before any user-visible feature, review the smoke harness** -
-  `tools/smoke.ps1` - and add a check **before** writing the feature.
+- **Before any user-visible feature, review the e2e harness** -
+  `tests/e2e.rs` - and add a scenario **before** writing the feature.
   Ask: which existing scenario is closest, and what would a user *see*
   that proves this feature? A feature with no scenario is a feature
   nobody has seen. **The window shows only what is in `Frame`** - a
@@ -81,16 +81,16 @@ comment" is how a stale comment ships.
 ### 2. Gate it
 
 ```
-powershell -File tools/gate.ps1              # fmt, clippy -D warnings, test, release build, smoke
-powershell -File tools/gate.ps1 -SkipSmoke   # the fast path, mid-change
+powershell -File tools/gate.ps1              # fmt, clippy -D warnings, test, release build, e2e
+powershell -File tools/gate.ps1 -SkipE2E     # the fast path, mid-change
 ```
 
 The gate is the **only** definition of "sound": not `cargo build`, not
 "the tests passed earlier". Its steps are ordered to fail fast, and
 step 4 builds the `target/release` binary that step 5 drives - so a
 green gate always leaves a current exe in its wake. If the desktop is
-locked the smoke step cannot run; say so rather than quietly shipping
-on `-SkipSmoke`.
+locked the e2e step cannot run; say so rather than quietly shipping
+on `-SkipE2E`.
 
 This repo works on `main`, and the pre-push hook runs the gate on every
 push. The hook is a shim; the script is the gate - both paths are one
@@ -159,7 +159,7 @@ gh release create vx.y.z --verify-tag --title "win32-boilerplate x.y.z" --notes-
 
 No binary is attached: this is a starter, consumed by copying the
 source. The auto-generated "Source code (zip)" is the artifact. The
-commit message records the gate's numbers: windowless tests, smoke
+commit message records the gate's numbers: windowless tests, e2e
 scenarios, release size in KiB.
 
 ## What is where
@@ -169,7 +169,7 @@ scenarios, release size in KiB.
 | `src/app.rs` | The OS-blind state machine. `#![forbid(unsafe_code)]`. Pure functions: state in, `Effect` out. The menu is data here (`MENUS`); so are the words (`describe`). |
 | `src/win/` | The floor. The only tree that names `windows::Win32`. `airlock.rs` is the WndProc seam and `execute` is where an `Effect` becomes a call; `d2d.rs` is the two-lifetime renderer; `bridge.rs` takes slow work off the UI thread. |
 | `tests/smoke.rs` | **The network test** - `#[ignore]`d, hand-run. NOT the window harness, despite the name. |
-| `tools/smoke.ps1` | The window harness: eight scenarios that drive `target/release` - title, dialogs, single instance, idle, the click marker's pixels. |
+| `tests/e2e.rs`, `tests/support/` | **The window harness** - twelve `#[ignore]`d scenarios that drive `target/release`: title, dialogs, single instance, idle, the menu read back, the theme flip, the strips' pixels. `support/` is one `App` per scenario, killed on drop. Run: `cargo test --test e2e -- --ignored --nocapture`. |
 | `tools/gate.ps1`, `.githooks/pre-push` | Sound, defined. One script, run by hand and by the hook. |
 | `tools/icopack/`, `tools/render-icon.sh` | The icon pipeline: a placeholder `.ico`, rebuilt from `res/`. |
 | `build.rs` | Stamps the icon and VERSIONINFO into the exe. |
@@ -179,28 +179,33 @@ scenarios, release size in KiB.
 
 ## Harness, in one screen
 
-The rules a change is most likely to trip over. `tools/smoke.ps1` is
-PowerShell today; a Rust port is owed (see *What is next*), and these
-rules are written to survive the port.
+The rules a change is most likely to trip over. Written for the
+PowerShell harness, carried whole into the Rust one (`tests/support/`);
+the names below are the Rust ones.
 
 - **A desktop is required.** The harness needs a visible, **unlocked**
   desktop - a locked one composites nothing, and every pixel check
   reads black. If a capture looks wrong, look at the desktop before
   the code.
-- **Wait for a condition, never for time.** `Wait-Title`, `Wait-Dialog`
-  and `Wait-Gone` take a name and report it. A `Start-Sleep` is only
-  allowed where the claim is *about* time (the idle check, a negative
-  - "no dialog appeared" needs time, and the sleep says why it is
-  there).
+- **Wait for a condition, never for time.** `wait_for(what, timeout,
+  pred)` takes a name and reports it, so a failure reads as its own
+  diagnosis. A sleep is only allowed where the claim is *about* time
+  (the idle check, a negative - "no dialog appeared" needs time, and
+  the sleep says why it is there).
 - **A fence proves "the handler ran", not "nothing followed".** A
   `MessageBox` pumps messages, so a check posted right after one
   returns can see the world mid-change.
-- **Nothing outlives the scenario.** `Stop-App` runs on every path; a
-  stray exe holds the single-instance mutex and fails every scenario
-  after it.
+- **Nothing outlives the scenario.** `App`, `Second` and `Scratch` kill
+  or delete on drop, pass or fail; a stray exe holds the single-instance
+  mutex and fails every scenario after it.
 - **Run against the current binary.** The harness drives
   `target/release`; a restored `src/` beside a stale exe is a sabotage
-  still running. Gate it, or `cargo build --release`, first.
+  still running. Gate it, or `cargo build --release`, first. **And a
+  restore can be a stale exe in disguise**: copying a file back from a
+  backup keeps the backup's OLD mtime, cargo's fingerprint sees nothing
+  newer than the sabotaged build, and skips the compile - the tree reads
+  clean and the binary is still the sabotage. Touch the file and require
+  a visible `Compiling` line before you believe a restore.
 - **Timing-shaped claims are N of N, written down.** "It passed a few
   times" is not a claim.
 
