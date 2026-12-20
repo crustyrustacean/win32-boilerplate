@@ -436,3 +436,75 @@ fn single_instance() {
         Ok(())
     });
 }
+/// The [PAIN] #40 check, stronger than smoke.ps1's: New forgets the
+/// file's layout. Launch on a BOM + CRLF file; File > New (clean, so no
+/// prompt); Save (unnamed, so Save As); name a scratch file; and the
+/// bytes that land are NOTHING. Not "no BOM" - not a single byte,
+/// because the new document is empty and starts with the app's own
+/// layout, not the file it came from.
+#[test]
+#[ignore]
+fn new_forgets_the_files_layout() {
+    support::run("new forgets the file's layout", || {
+        let scratch = Scratch::new("layout")?;
+        let bom = scratch.path("bom.txt");
+        std::fs::write(&bom, b"\xef\xbb\xbfhello\r\n")?;
+        let mut app = App::launch(&[bom.as_os_str()])?;
+        check!(
+            "launched on the file",
+            app.title() == "bom.txt",
+            "got {:?}",
+            app.title()
+        );
+
+        app.command(id_of(Command::New));
+        app.sync();
+        check!(
+            "New on a clean document asks nothing",
+            win::dialogs(app.pid()).is_empty(),
+            "{:?}",
+            win::dialogs(app.pid())
+        );
+        check!(
+            "it is Untitled",
+            app.title() == "Untitled",
+            "got '{}'",
+            app.title()
+        );
+
+        // Save on an unnamed document is Save As.
+        app.command(id_of(Command::Save));
+        let d = app.expect_dialog("Save As, for an unnamed document")?;
+        let edit = wait_for("the Save As dialog's file-name Edit", secs(5), || {
+            win::file_dialog_edit(app.pid())
+        })?;
+        let target = scratch.path("fresh.txt");
+        check!(
+            "the scratch file does not exist yet",
+            !target.exists(),
+            "{} exists",
+            target.display()
+        );
+        win::file_dialog_answer(d, edit, &target.to_string_lossy())?;
+        wait_for("the file to be written", secs(5), || {
+            std::fs::read(&target).ok()
+        })?;
+
+        let bytes = std::fs::read(&target)?;
+        check!(
+            "the new document's file is EMPTY: no BOM, no bytes",
+            bytes.is_empty(),
+            "{} bytes: {bytes:?}",
+            bytes.len()
+        );
+        check!(
+            "and the title follows the save",
+            app.title() == "fresh.txt",
+            "got {:?}",
+            app.title()
+        );
+
+        app.close()?;
+        Ok(())
+    });
+}
