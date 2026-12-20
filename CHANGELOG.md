@@ -5,11 +5,12 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-21
 
-The Rust e2e harness, backported from rusty-notepad. The gate's step 5
-is `cargo test --test e2e`; `tools/smoke.ps1` is gone. And the harness
-found a bug on its first day that no test had ever looked for.
+The Rust e2e harness release, backported from rusty-notepad. The gate's
+step 5 is `cargo test --test e2e` and `tools/smoke.ps1` is gone; and the
+harness found a bug on its first day that no test had ever looked for -
+the window has its chrome back.
 
 ### Fixed
 
