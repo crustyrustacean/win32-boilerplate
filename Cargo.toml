@@ -17,6 +17,18 @@ windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_D
 # `Vector2` for DrawTextLayout origins. Versioned with the `windows` crate.
 windows-numerics = "0.101"
 
+[dev-dependencies]
+# The e2e harness (tests/e2e.rs, tests/support/) drives the real window
+# through the same `windows` crate the app uses - same version, so there is
+# one Win32 binding in the repo and the shipped binary pays for none of the
+# extra features. The one the app lacks is Win32_Storage_Xps: PrintWindow is
+# filed there, not under UI - the SDK's header grouping, [PAIN] #53 in
+# rusty-notepad. The rest repeat the app's so this list states the harness's
+# needs on its own: Dwm (the chrome attribute), Gdi + Xps (the capture),
+# Threading (GetProcessTimes, the idle check), Registry (the theme flip),
+# HiDpi and Com (per-monitor awareness, before any window call).
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_Storage_Xps", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 # A GUI app's time goes to the OS and the GPU, not to this crate's code, so
 # optimise our code for size: nothing measurable is lost.
