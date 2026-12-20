@@ -372,11 +372,17 @@ impl D2dRenderer {
             target.doc_ink.SetColor(&color(frame.theme.ink));
             target.rt.BeginDraw();
             target.rt.Clear(Some(&color(frame.theme.paper)));
+            // Every rect below ends at frame_width, never at f32::MAX.
+            // [PAIN] #52: a FillRectangle with an infinite edge is CULLED
+            // whole on some drivers - the header, the body, the status
+            // strip and its rule all drew NOTHING, and no test looked at
+            // those strips for two releases. "As wide as the window" is
+            // frame_width, which is what the rect means.
             target.rt.FillRectangle(
                 &D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
-                    right: f32::MAX,
+                    right: frame_width,
                     bottom: HEADER_HEIGHT,
                 },
                 &target.header,
@@ -385,7 +391,7 @@ impl D2dRenderer {
                 &D2D_RECT_F {
                     left: 0.0,
                     top: HEADER_HEIGHT,
-                    right: f32::MAX,
+                    right: frame_width,
                     bottom: frame_height - STATUS_HEIGHT,
                 },
                 &target.body,
@@ -410,7 +416,7 @@ impl D2dRenderer {
                 let body = D2D_RECT_F {
                     left: 0.0,
                     top: HEADER_HEIGHT,
-                    right: f32::MAX,
+                    right: frame_width,
                     bottom: frame_height - STATUS_HEIGHT,
                 };
                 target
@@ -437,7 +443,7 @@ impl D2dRenderer {
                 &D2D_RECT_F {
                     left: 0.0,
                     top: strip_top,
-                    right: f32::MAX,
+                    right: frame_width,
                     bottom: frame_height,
                 },
                 &target.header,
@@ -449,7 +455,7 @@ impl D2dRenderer {
                 &D2D_RECT_F {
                     left: 0.0,
                     top: strip_top,
-                    right: f32::MAX,
+                    right: frame_width,
                     bottom: strip_top + 1.0,
                 },
                 &target.ink,
