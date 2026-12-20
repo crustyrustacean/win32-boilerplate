@@ -534,6 +534,11 @@ The hook is a three-line shim; the script is the gate. Run it by hand
 before a commit if you like (`-SkipSmoke` for steps 1-4). Both paths are
 the same file, so there is no "what did the hook do" question.
 
+The gate is one step of the loop a change goes around - do it, gate
+it, see it, polish it, release it - and [`AGENTS.md`](AGENTS.md) is
+where that order lives, with the rules a change is most likely to trip
+over.
+
 Enable it once per clone - git does not version hook configuration:
 
 ```
