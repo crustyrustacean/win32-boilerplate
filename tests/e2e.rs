@@ -15,7 +15,7 @@
 mod support;
 
 use support::win;
-use support::{App, id_of, secs, wait_for};
+use support::{App, Scratch, id_of, secs, wait_for};
 use win32_boilerplate::app::{self, Command, DARK, LIGHT};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO};
@@ -334,6 +334,105 @@ fn clean_close() {
             "exit code {:?}",
             status.code()
         );
+        Ok(())
+    });
+}
+
+/// One app, one window. A second launch hands its path to the first and
+/// exits without making a window; the first opens it. A second launch
+/// with no path just exits. And the handoff is gated like any Open: a
+/// DIRTY first is asked about, not discarded - and the second instance
+/// is held by the handoff (it is a SendMessage) until the question is
+/// answered.
+///
+/// The document's CONTENT is not checked here: this app has no Copy.
+/// The title is the app's account of the document's NAME; content is
+/// `save_and_open`'s job.
+#[test]
+#[ignore]
+fn single_instance() {
+    support::run("single instance", || {
+        let scratch = Scratch::new("single")?;
+        let one = scratch.path("handoff.txt");
+        let two = scratch.path("handoff2.txt");
+        std::fs::write(&one, "handed off")?;
+        std::fs::write(&two, "second file")?;
+        let a = one.as_os_str();
+        let b = two.as_os_str();
+
+        // 1. A FIRST launched with a file opens it.
+        let mut first = App::launch(&[a])?;
+        check!(
+            "a first launch with a path opens it",
+            first.title() == "handoff.txt",
+            "got {:?}",
+            first.title()
+        );
+
+        // 2. A SECOND with a path: exits at once, makes no window; the
+        //    first opens it.
+        let mut second = first.second_instance(&[b])?;
+        wait_for("a second launch with a path to exit", secs(10), || {
+            second.exited().then_some(())
+        })?;
+        check!(
+            "the second launch made no window",
+            win::find_by_class(second.id(), support::app::CLASS).is_none(),
+            "a window was made"
+        );
+        wait_for("the first to open the handed-off file", secs(5), || {
+            (first.title() == "handoff2.txt").then_some(())
+        })?;
+
+        // 3. A SECOND with no path: exits, changes nothing.
+        let mut third = first.second_instance(&[])?;
+        wait_for("a second launch with no path to exit", secs(10), || {
+            third.exited().then_some(())
+        })?;
+        check!(
+            "and it leaves the first's document alone",
+            first.title() == "handoff2.txt",
+            "got {:?}",
+            first.title()
+        );
+
+        // 4. The gate: a DIRTY first, handed a path, is asked - not
+        //    discarded. Cancel keeps the dirty document; "No" would
+        //    DISCARD it, which is why Cancel is the answer here. The
+        //    second instance is inside the handoff until then: expect it
+        //    to still be running while the box is up.
+        // The fetched body IS the document now - unnamed, so "Untitled*"
+        // (a fetch replaces the document; the file's name goes with it).
+        first.command(id_of(Command::Fetch));
+        wait_for("the fetch to finish (dirty, not busy)", secs(15), || {
+            (first.title() == "Untitled*").then_some(())
+        })?;
+        std::fs::write(&one, "should not appear")?;
+        let mut fourth = first.second_instance(&[a])?;
+        let dialog = first.expect_dialog("a dirty first to be asked before the handoff opens")?;
+        check!(
+            "the question is the unsaved-changes one",
+            win::dialog_text(dialog).contains("Save changes"),
+            "got {:?}",
+            win::dialog_text(dialog)
+        );
+        check!(
+            "the second instance waits for the answer",
+            !fourth.exited(),
+            "it exited while the box was up"
+        );
+        first.answer_unsaved(IDCANCEL.0 as u32)?;
+        wait_for("the fourth launch to exit too", secs(10), || {
+            fourth.exited().then_some(())
+        })?;
+        check!(
+            "Cancel kept the dirty document, not the handed-off one",
+            first.title() == "Untitled*",
+            "got {:?}",
+            first.title()
+        );
+
+        first.discard_and_close()?;
         Ok(())
     });
 }
