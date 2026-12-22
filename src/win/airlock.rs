@@ -198,254 +198,33 @@ unsafe fn dispatch(
     lparam: LPARAM,
 ) -> windows::core::Result<LRESULT> {
     match msg {
-        WM_PAINT => {
-            // An owned snapshot: the borrow ends here, and nothing below
-            // holds a reference into the state.
-            let frame = bundle(hwnd).read(paint::frame);
-            if let Some(frame) = frame {
-                // Nothing here pumps: one fetch, one straight run.
-                // (Checked door: a null slot is `None`, never a deref.)
-                let drawn = bundle(hwnd).with_bundle(|b| -> windows::core::Result<()> {
-                    paint::layout(&mut b.renderer, hwnd, &frame)?;
-                    paint::draw(&mut b.renderer, hwnd, &frame)
-                });
-                drawn.unwrap_or(Ok(()))?;
-            } else {
-                // No bundle yet (before WM_NCCREATE parked one, or after
-                // WM_NCDESTROY freed it). The region must still be
-                // VALIDATED, or WM_PAINT repeats forever ([PAIN] #12).
-                // [PAIN] #37: this said InvalidateRect - the exact
-                // opposite - with a comment describing ValidateRect, from
-                // the D2D swap until the audit.
-                // SAFETY: plain Win32 call.
-                let _ = unsafe { ValidateRect(Some(hwnd), None) };
-            }
-            Ok(LRESULT(0))
-        }
-
-        // Width and height are unsigned here.
-        WM_SIZE => {
-            let width = (lparam.0 & 0xFFFF) as u32;
-            let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            let effect = bundle(hwnd).with(|s| app::handle_resize(s, width, height));
-            act(hwnd, effect.unwrap_or(Effect::Nothing));
-            // The render target resizes in pixels; the app reasons in DIPs.
-            if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
-                bundle(hwnd)
-                    .with_bundle(|b| b.renderer.resize(px))
-                    .unwrap_or(Ok(()))?;
-            }
-            Ok(LRESULT(0))
-        }
-
-        // A second instance found this window and asked it to open a
-        // file (single-instance handoff, win/instance.rs). WM_COPYDATA is
-        // the sanctioned cross-process message: Windows marshals the
-        // buffer, so - for once - the pointer in lParam IS valid here,
-        // for the duration of the call. It is a discard if the document
-        // is dirty, so it goes through the same question as File > Open.
-        WM_COPYDATA => {
-            // [PAIN] #34: WM_COPYDATA can be sent by ANY process on the
-            // desktop, and every field arrives untrusted. The struct
-            // pointer itself, the payload pointer, the length, and the
-            // type tag are all the sender's word. Windows marshals the
-            // payload for this call - so, for once, the pointer in lParam
-            // IS valid - but "valid" means "readable", not "sane":
-            // from_raw_parts on a null pointer is UB even at length 0.
-            let Some(path) = copydata_path(lparam) else {
-                return Ok(LRESULT(0)); // not ours, malformed, or hostile: ignored
-            };
-            if may_discard(hwnd, app::Pending::Open) {
-                match open_path(hwnd, path) {
-                    Ok(effect) => act(hwnd, effect),
-                    Err(e) => eprintln!("open handoff: {e}"),
-                }
-            }
-            Ok(LRESULT(1))
-        }
-
-        // The window moved to a monitor with a different scale, or the
-        // user changed the scale. [PAIN] #30: wParam's HIWORD is the new
-        // DPI, and lParam is a POINTER to a RECT - Windows' suggestion
-        // for the window at the new scale (the third pointer to ride an
-        // LPARAM in this file, after CREATESTRUCTW and the worker's
-        // result). Resizing to the suggestion is the expected behaviour;
-        // ignoring it leaves the window the wrong size for its content.
+        WM_PAINT => on_paint(hwnd),
+        WM_SIZE => on_size(hwnd, lparam),
+        WM_COPYDATA => Ok(on_copydata(hwnd, lparam)),
         WM_DPICHANGED => {
-            let dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            let effect = bundle(hwnd).with(|s| app::handle_dpi_changed(s, dpi));
-            act(hwnd, effect.unwrap_or(Effect::Nothing));
-            // The target is rebuilt on the next paint, at the new DPI.
-            bundle(hwnd).with_bundle(|b| b.renderer.dpi_changed());
-            // The suggested RECT. A null lParam is not a RECT: a message
-            // posted from outside the process (a test harness, say) cannot
-            // pass a pointer that is valid here, so this is ignored rather
-            // than dereferenced - the DPI is recorded either way.
-            if lparam.0 != 0 {
-                // SAFETY: for a genuine WM_DPICHANGED lParam points at a
-                // RECT owned by the sender, valid for this call.
-                let suggested = unsafe { &*(lparam.0 as *const RECT) };
-                // SAFETY: plain Win32 call; the RECT is a plain struct.
-                let _ = unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        None,
-                        suggested.left,
-                        suggested.top,
-                        suggested.right - suggested.left,
-                        suggested.bottom - suggested.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
-                };
-            }
+            // SAFETY: for a genuine WM_DPICHANGED, a non-null lParam points
+            // at a RECT owned by the sender for the duration of the call.
+            unsafe { on_dpi_changed(hwnd, wparam, lparam) };
             Ok(LRESULT(0))
         }
-
         WM_LBUTTONDOWN => {
-            // [PAIN] #3: decode lparam by hand. Coordinates are signed 16-bit
-            // (negative across monitors); WM_SIZE's are not.
-            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let effect = bundle(hwnd).with(|s| app::handle_click(s, x, y));
-            act(hwnd, effect.unwrap_or(Effect::Nothing));
+            on_lbutton_down(hwnd, lparam);
             Ok(LRESULT(0))
         }
-
-        // A system setting changed. lParam masquerades as a pointer to
-        // UTF-16 naming the setting ([PAIN] #15); "ImmersiveColorSet"
-        // means a theme change. Re-probe, ask the app, repaint on change.
-        // Other settings fall through - the arm is the funnel for ALL of
-        // them, per handle_settings_changed's contract.
         WM_SETTINGCHANGE => {
-            let setting = decode_setting_name(lparam);
-            // Two settings mean a palette change: the light/dark flip
-            // ("ImmersiveColorSet") and the High Contrast toggle (which
-            // Windows announces as "Accessibility" on some builds and
-            // "HighContrast" on others). Either way the app is asked the
-            // same question - what do the settings mean now - and repaints
-            // only if the answer changed.
-            let means_palette = matches!(
-                setting.as_deref(),
-                Some("ImmersiveColorSet" | "Accessibility" | "HighContrast")
-            );
-            if means_palette {
-                let choice = theme::read();
-                let effect = bundle(hwnd).with(|s| app::handle_settings_changed(s, choice));
-                if let Some(effect) = effect {
-                    // The chrome follows the PALETTE, and the palette is
-                    // the app's: the policy lives in
-                    // app::wants_dark_chrome, the mechanism here. Read the
-                    // resolved palette back out of the state, never the
-                    // raw probe - the floor reports, the app decides.
-                    // [PAIN] #38: this used to send `true` and only
-                    // `true` - dark chrome was set, never unset, so a
-                    // dark -> light flip repainted the client and left
-                    // the title bar dark. The hint is a boolean: send
-                    // both values.
-                    if let Some(dark) = bundle(hwnd).read(|s| app::wants_dark_chrome(s.theme)) {
-                        theme::set_dark_mode(hwnd, dark);
-                    }
-                    act(hwnd, effect);
-                }
-            }
+            on_setting_change(hwnd, lparam);
             // Must always reach the default procedure: every window in the
             // system receives this broadcast.
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
-
-        // A menu item or accelerator fired. LOWORD(wparam) is the id the
-        // floor assigned from app::MENUS' flattened position; `app::command` inverts
-        // it. Three commands' whole meaning is platform work, so the floor
-        // intercepts them HERE and never asks the app to do what it cannot:
-        WM_COMMAND => {
-            let id = (wparam.0 & 0xFFFF) as u16;
-            match app::command(id) {
-                Some(Command::Exit) => {
-                    // Same path as the X button and Alt+F4 (WM_CLOSE);
-                    // the menu just gets there by name.
-                    close(hwnd)?;
-                }
-                Some(Command::Open) => {
-                    if may_discard(hwnd, app::Pending::Open) {
-                        act(hwnd, open_file(hwnd)?);
-                    }
-                }
-                Some(Command::Save) => act(hwnd, save_file(hwnd)?),
-                Some(Command::Fetch) => {
-                    // The app owns the one-at-a-time rule (handle_fetch).
-                    let effect = bundle(hwnd).with(|s| app::handle_command(s, Command::Fetch));
-                    act(hwnd, effect.unwrap_or(Effect::Nothing));
-                }
-                Some(Command::New) => {
-                    // NOT a match guard: a false guard falls through to the
-                    // next arm, which would run New anyway. [PAIN] #28.
-                    if may_discard(hwnd, app::Pending::New) {
-                        // A new document is a new FILE-to-be: the Windows
-                        // convention, whatever the last file looked like.
-                        let effect = bundle(hwnd).with_bundle(|b| {
-                            b.file_layout = file::Layout::NEW;
-                            app::handle_command(&mut b.state, Command::New)
-                        });
-                        act(hwnd, effect.unwrap_or(Effect::Nothing));
-                    }
-                }
-                // A pure app command (About, and whatever comes next):
-                // ask the app, act on the effect. Only the commands whose
-                // whole meaning IS platform work are intercepted by name
-                // above, so a new pure command needs no floor edit at all.
-                Some(command) => {
-                    let effect = bundle(hwnd).with(|s| app::handle_command(s, command));
-                    act(hwnd, effect.unwrap_or(Effect::Nothing));
-                }
-                None => {
-                    // Not ours: an id from some other source.
-                    // SAFETY: plain Win32 call.
-                    return Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
-                }
-            }
-            Ok(LRESULT(0))
-        }
-
-        // A worker finished (win/bridge.rs). [PAIN] #22: the lParam is a
-        // boxed Result; `take` frees it whether or not there is a state
-        // to deliver to - a message can arrive after WM_NCDESTROY.
+        WM_COMMAND => on_command(hwnd, msg, wparam, lparam),
         bridge::MSG_DONE => {
             // SAFETY: every MSG_DONE comes from bridge::spawn with a boxed
-            // result in lParam; taken exactly once, here.
-            if let Some(outcome) = unsafe { bridge::take(lparam) } {
-                match outcome.result {
-                    Ok(body) => {
-                        // The body is a new document that came from no
-                        // file: the Windows convention, and NOT the last
-                        // file's layout ([PAIN] #40).
-                        bundle(hwnd)
-                            .with(app::handle_fetch_done)
-                            .unwrap_or(Effect::Nothing);
-                        act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
-                    }
-                    Err(reason) => {
-                        // The URL comes back WITH the answer - it is not
-                        // EXAMPLE_URL hard-coded here - so a second kind
-                        // of fetch cannot be reported under the wrong name.
-                        let effect = bundle(hwnd).with(|s| {
-                            app::handle_fetch_failed(
-                                s,
-                                app::describe(&app::Incident::FetchFailed {
-                                    url: outcome.subject,
-                                    reason,
-                                }),
-                            )
-                        });
-                        if let Some(effect) = effect {
-                            act(hwnd, effect);
-                        }
-                    }
-                }
-            }
+            // outcome in lParam; taken exactly once.
+            unsafe { on_worker_done(hwnd, lparam) };
             Ok(LRESULT(0))
         }
-
         // Only the app posts WM_QUIT. DefWindowProcW never does.
         // The X button or Alt+F4. The app decides whether a dirty document
         // stands in the way (same path as File > Exit).
@@ -453,14 +232,12 @@ unsafe fn dispatch(
             close(hwnd)?;
             Ok(LRESULT(0))
         }
-
         WM_DESTROY => {
             // SAFETY: plain Win32 call.
             unsafe { PostQuitMessage(0) };
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
-
         // The last message. Messages can arrive after WM_DESTROY, so the
         // bundle is freed here.
         WM_NCDESTROY => {
@@ -470,11 +247,245 @@ unsafe fn dispatch(
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
-
         // Everything else must reach the default procedure.
         _ => {
             // SAFETY: plain Win32 call.
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
+    }
+}
+
+/// `WM_PAINT`: snapshot the state into a `Frame`, lay out, and draw.
+fn on_paint(hwnd: HWND) -> windows::core::Result<LRESULT> {
+    // An owned snapshot: the borrow ends here, and nothing below
+    // holds a reference into the state.
+    let frame = bundle(hwnd).read(paint::frame);
+    if let Some(frame) = frame {
+        // Nothing here pumps: one fetch, one straight run.
+        // (Checked door: a null slot is `None`, never a deref.)
+        let drawn = bundle(hwnd).with_bundle(|b| -> windows::core::Result<()> {
+            paint::layout(&mut b.renderer, hwnd, &frame)?;
+            paint::draw(&mut b.renderer, hwnd, &frame)
+        });
+        drawn.unwrap_or(Ok(()))?;
+    } else {
+        // No bundle yet (before WM_NCCREATE parked one, or after
+        // WM_NCDESTROY freed it). The region must still be
+        // VALIDATED, or WM_PAINT repeats forever ([PAIN] #12).
+        // [PAIN] #37: this said InvalidateRect - the exact
+        // opposite - with a comment describing ValidateRect, from
+        // the D2D swap until the audit.
+        // SAFETY: plain Win32 call.
+        let _ = unsafe { ValidateRect(Some(hwnd), None) };
+    }
+    Ok(LRESULT(0))
+}
+
+/// `WM_SIZE`: width and height are unsigned here.
+fn on_size(hwnd: HWND, lparam: LPARAM) -> windows::core::Result<LRESULT> {
+    let width = (lparam.0 & 0xFFFF) as u32;
+    let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
+    let effect = bundle(hwnd).with(|s| app::handle_resize(s, width, height));
+    act(hwnd, effect.unwrap_or(Effect::Nothing));
+    // The render target resizes in pixels; the app reasons in DIPs.
+    if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
+        bundle(hwnd)
+            .with_bundle(|b| b.renderer.resize(px))
+            .unwrap_or(Ok(()))?;
+    }
+    Ok(LRESULT(0))
+}
+
+/// `WM_COPYDATA`: a second instance found this window and asked it to open a
+/// file (single-instance handoff, win/instance.rs). WM_COPYDATA is the
+/// sanctioned cross-process message: Windows marshals the buffer, so - for
+/// once - the pointer in lParam IS valid here, for the duration of the call.
+/// It is a discard if the document is dirty, so it goes through the same
+/// question as File > Open.
+fn on_copydata(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+    // [PAIN] #34: WM_COPYDATA can be sent by ANY process on the
+    // desktop, and every field arrives untrusted. The struct
+    // pointer itself, the payload pointer, the length, and the
+    // type tag are all the sender's word. Windows marshals the
+    // payload for this call - so, for once, the pointer in lParam
+    // IS valid - but "valid" means "readable", not "sane":
+    // from_raw_parts on a null pointer is UB even at length 0.
+    let Some(path) = copydata_path(lparam) else {
+        return LRESULT(0); // not ours, malformed, or hostile: ignored
+    };
+    if may_discard(hwnd, app::Pending::Open) {
+        match open_path(hwnd, path) {
+            Ok(effect) => act(hwnd, effect),
+            Err(e) => eprintln!("open handoff: {e}"),
+        }
+    }
+    LRESULT(1)
+}
+
+/// `WM_DPICHANGED`: the window moved to a monitor with a different scale, or
+/// the user changed the scale. [PAIN] #30: wParam's HIWORD is the new DPI,
+/// and lParam is a POINTER to a RECT - Windows' suggestion for the window at
+/// the new scale (the third pointer to ride an LPARAM in this file, after
+/// CREATESTRUCTW and the worker's result). Resizing to the suggestion is the
+/// expected behaviour; ignoring it leaves the window the wrong size for its
+/// content.
+///
+/// SAFETY: if `lparam.0 != 0`, it must point to a valid `RECT` for the
+/// duration of this call.
+unsafe fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+    let effect = bundle(hwnd).with(|s| app::handle_dpi_changed(s, dpi));
+    act(hwnd, effect.unwrap_or(Effect::Nothing));
+    // The target is rebuilt on the next paint, at the new DPI.
+    bundle(hwnd).with_bundle(|b| b.renderer.dpi_changed());
+    // The suggested RECT. A null lParam is not a RECT: a message
+    // posted from outside the process (a test harness, say) cannot
+    // pass a pointer that is valid here, so this is ignored rather
+    // than dereferenced - the DPI is recorded either way.
+    if lparam.0 != 0 {
+        // SAFETY: for a genuine WM_DPICHANGED lParam points at a
+        // RECT owned by the sender, valid for this call.
+        let suggested = unsafe { &*(lparam.0 as *const RECT) };
+        // SAFETY: plain Win32 call; the RECT is a plain struct.
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+    }
+}
+
+/// `WM_LBUTTONDOWN`: record the click and request a repaint.
+fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
+    // [PAIN] #3: decode lparam by hand. Coordinates are signed 16-bit
+    // (negative across monitors); WM_SIZE's are not.
+    let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let effect = bundle(hwnd).with(|s| app::handle_click(s, x, y));
+    act(hwnd, effect.unwrap_or(Effect::Nothing));
+}
+
+/// `WM_SETTINGCHANGE`: a system setting changed. lParam masquerades as a
+/// pointer to UTF-16 naming the setting ([PAIN] #15); "ImmersiveColorSet"
+/// means a theme change. Re-probe, ask the app, repaint on change. Other
+/// settings fall through - the arm is the funnel for ALL of them, per
+/// `handle_settings_changed`'s contract.
+fn on_setting_change(hwnd: HWND, lparam: LPARAM) {
+    let setting = decode_setting_name(lparam);
+    // Two settings mean a palette change: the light/dark flip
+    // ("ImmersiveColorSet") and the High Contrast toggle (which
+    // Windows announces as "Accessibility" on some builds and
+    // "HighContrast" on others). Either way the app is asked the
+    // same question - what do the settings mean now - and repaints
+    // only if the answer changed.
+    let means_palette = matches!(
+        setting.as_deref(),
+        Some("ImmersiveColorSet" | "Accessibility" | "HighContrast")
+    );
+    if !means_palette {
+        return;
+    }
+    let choice = theme::read();
+    let Some(effect) = bundle(hwnd).with(|s| app::handle_settings_changed(s, choice)) else {
+        return;
+    };
+    // The chrome follows the PALETTE, and the palette is the app's: the
+    // policy lives in app::wants_dark_chrome, the mechanism here. Read the
+    // resolved palette back out of the state, never the raw probe - the
+    // floor reports, the app decides.
+    // [PAIN] #38: this used to send `true` and only `true` - dark chrome was
+    // set, never unset, so a dark -> light flip repainted the client and
+    // left the title bar dark. The hint is a boolean: send both values.
+    if let Some(dark) = bundle(hwnd).read(|s| app::wants_dark_chrome(s.theme)) {
+        theme::set_dark_mode(hwnd, dark);
+    }
+    act(hwnd, effect);
+}
+
+/// `WM_COMMAND`: a menu item or accelerator fired. LOWORD(wparam) is the id
+/// the floor assigned from `app::MENUS`' flattened position; `app::command`
+/// inverts it. Platform-work commands are intercepted here; pure app
+/// commands (About, Fetch, and whatever comes next) go straight to
+/// `app::handle_command`.
+fn on_command(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::core::Result<LRESULT> {
+    let id = (wparam.0 & 0xFFFF) as u16;
+    match app::command(id) {
+        Some(Command::Exit) => {
+            // Same path as the X button and Alt+F4 (WM_CLOSE);
+            // the menu just gets there by name.
+            close(hwnd)?;
+        }
+        Some(Command::Open) => {
+            if may_discard(hwnd, app::Pending::Open) {
+                act(hwnd, open_file(hwnd)?);
+            }
+        }
+        Some(Command::Save) => act(hwnd, save_file(hwnd)?),
+        Some(Command::New) => new_document(hwnd),
+        // A pure app command (About, Fetch, and whatever comes next):
+        // ask the app, act on the effect. Only the commands whose
+        // whole meaning IS platform work are intercepted by name
+        // above, so a new pure command needs no floor edit at all.
+        Some(command) => {
+            let effect = bundle(hwnd).with(|s| app::handle_command(s, command));
+            act(hwnd, effect.unwrap_or(Effect::Nothing));
+        }
+        None => {
+            // Not ours: an id from some other source.
+            // SAFETY: plain Win32 call.
+            return Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
+        }
+    }
+    Ok(LRESULT(0))
+}
+
+/// `bridge::MSG_DONE`: a worker finished (win/bridge.rs). [PAIN] #22: the
+/// lParam is a boxed outcome; `take` frees it whether or not there is a
+/// state to deliver to - a message can arrive after WM_NCDESTROY.
+///
+/// SAFETY: `lparam` must be a pointer posted by `bridge::spawn`, taken once.
+unsafe fn on_worker_done(hwnd: HWND, lparam: LPARAM) {
+    // SAFETY: every MSG_DONE comes from bridge::spawn with a boxed
+    // outcome in lParam; taken exactly once, here.
+    let Some(outcome) = (unsafe { bridge::take(lparam) }) else {
+        return;
+    };
+    match outcome.result {
+        Ok(body) => {
+            // The body is a new document that came from no file: the
+            // Windows convention, and NOT the last file's layout ([PAIN] #40).
+            bundle(hwnd)
+                .with(app::handle_fetch_done)
+                .unwrap_or(Effect::Nothing);
+            act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
+        }
+        Err(reason) => {
+            // The URL comes back WITH the answer - it is not EXAMPLE_URL
+            // hard-coded here - so a second kind of fetch cannot be reported
+            // under the wrong name.
+            let effect = bundle(hwnd).with(|s| {
+                app::handle_fetch_failed(
+                    s,
+                    app::describe(&app::Incident::FetchFailed {
+                        url: outcome.subject,
+                        reason,
+                    }),
+                )
+            });
+            if let Some(effect) = effect {
+                act(hwnd, effect);
+            }
         }
     }
 }
@@ -545,6 +556,21 @@ fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
                 _ => false,
             }
         }
+    }
+}
+
+/// File > New: start a clean document after checking unsaved changes.
+fn new_document(hwnd: HWND) {
+    // NOT a match guard in `on_command`: a false guard falls through to the
+    // next arm, which would run New anyway. [PAIN] #28.
+    if may_discard(hwnd, app::Pending::New) {
+        // A new document is a new FILE-to-be: the Windows convention,
+        // whatever the last file looked like.
+        let effect = bundle(hwnd).with_bundle(|b| {
+            b.file_layout = file::Layout::NEW;
+            app::handle_command(&mut b.state, Command::New)
+        });
+        act(hwnd, effect.unwrap_or(Effect::Nothing));
     }
 }
 
