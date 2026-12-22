@@ -5,6 +5,22 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [1.2.1] - 2026-12-22
+
+Internal maintainability pass on the airlock's message router, driven by
+`debtmap` analysis. No behaviour change.
+
+### Changed
+
+- **`airlock::dispatch` split into per-message helpers** (`4d3ae42`).
+  Extracted `on_paint`, `on_size`, `on_copydata`, `on_dpi_changed`,
+  `on_lbutton_down`, `on_setting_change`, `on_command`, `on_worker_done`,
+  and `new_document`, and folded the redundant `Command::Fetch` arm into
+  the pure-command arm. `dispatch()` dropped from `debtmap` score 133
+  [CRITICAL] (cyclomatic 37, cognitive 81, nesting 4) to 22.1 [LOW]
+  (cyclomatic 13, cognitive 16, nesting 1), and total repo debt dropped
+  from 252 to 141 (35.4 to 19.7 per 1K LOC).
+
 ## [1.2.0] - 2026-12-21
 
 The Rust e2e harness release, backported from rusty-notepad. The gate's
