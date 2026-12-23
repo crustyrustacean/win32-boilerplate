@@ -15,7 +15,11 @@
 // - [`theme_for`]    pure: pick the palette for a ThemeChoice
 // - [`wants_dark_chrome`]  pure: does this palette call for dark chrome?
 // - [`handle_resize`]  the window was resized (pixels)
-// - [`handle_click`]   the user clicked (client-area DIPs, a `Point`)
+// - [`Point`]         a position in the client area, in DIPs
+// - [`Modifiers`], [`MouseButton`], [`PointerEvent`]  the mouse's vocabulary, decoded
+// - [`handle_pointer`]  a pointer event; a left press is [`handle_click`], the rest is the app's
+// - [`Key`], [`KeyEvent`], [`handle_key`]  a key press, and the app's answer
+// - [`handle_char`]    a typed character, decoded from UTF-16
 // - [`title_text`], [`header_text`], [`status_text`]    the window title, the header strip, the status bar
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
@@ -224,6 +228,104 @@ pub struct Point {
     pub x: f32,
     /// Down from the client area's top edge.
     pub y: f32,
+}
+
+/// Which modifier keys were down at the moment of an input event.
+///
+/// Read by the floor from the keyboard state at the event, not tracked
+/// from key messages: a user who pressed Shift before the window had
+/// focus still gets the right answer. `NONE` is the common case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Modifiers {
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+}
+
+/// The mouse button an event belongs to. `Middle` is the wheel-click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// A key, as far as an app needs to name it: navigation and editing keys
+/// by name, everything else `Other(vk)`, the raw virtual-key code. Letters
+/// and digits are deliberately `Other` - an app that wants typed text
+/// wants [`handle_char`], not this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Escape,
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Space,
+    Other(u16),
+}
+
+/// A key event: which key, which modifiers, and whether this is the
+/// auto-repeat of a held key (so an app can choose to ignore it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub key: Key,
+    pub modifiers: Modifiers,
+    pub repeat: bool,
+}
+
+/// A pointer event, already in DIPs with its modifiers, decoded by the
+/// floor from Win32's packed coordinates and key-state bits. One type
+/// for everything the mouse can say, so a handler takes the whole
+/// vocabulary at once and the `match` must be exhaustive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    /// A button went down at `pos`.
+    Down {
+        pos: Point,
+        button: MouseButton,
+        modifiers: Modifiers,
+    },
+    /// A button came up at `pos`.
+    Up {
+        pos: Point,
+        button: MouseButton,
+        modifiers: Modifiers,
+    },
+    /// The pointer moved to `pos`.
+    Move { pos: Point, modifiers: Modifiers },
+    /// The wheel turned over `pos`. `delta` is Win32's: 120 per notch,
+    /// positive away from the user. Some mice report fractions of a
+    /// notch; accumulate.
+    Wheel {
+        pos: Point,
+        delta: i16,
+        modifiers: Modifiers,
+    },
+    /// A double-click: the second press within the system's double-click
+    /// time, on the system's clock, not ours.
+    DoubleClick {
+        pos: Point,
+        button: MouseButton,
+        modifiers: Modifiers,
+    },
+    /// The window lost mouse capture without an Up. A drag in progress
+    /// should end here, and end clean.
+    CaptureLost,
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +870,41 @@ pub fn handle_click(s: &mut AppState, pos: Point) -> Effects {
     s.clicks += 1;
     s.last_click = Some(pos);
     Effects::one(Effect::Repaint)
+}
+
+/// A pointer event, in the app's vocabulary ([`PointerEvent`]). The
+/// starter's whole mouse policy is one rule: a left press is a click
+/// ([`handle_click`]). Every other event is delivered and means nothing
+/// yet, so it changes nothing and asks for nothing. No wildcard arm:
+/// a variant added to `PointerEvent` fails this `match` until it has
+/// been decided.
+pub fn handle_pointer(s: &mut AppState, event: PointerEvent) -> Effects {
+    match event {
+        PointerEvent::Down {
+            pos,
+            button: MouseButton::Left,
+            ..
+        } => handle_click(s, pos),
+        PointerEvent::Down { .. }
+        | PointerEvent::Up { .. }
+        | PointerEvent::Move { .. }
+        | PointerEvent::Wheel { .. }
+        | PointerEvent::DoubleClick { .. }
+        | PointerEvent::CaptureLost => Effects::none(),
+    }
+}
+
+/// A key event. The starter binds no keys; an app starts here. Every
+/// key is [`Key::Other`] until the app names it, so a key added to the
+/// enum is a decision, not a drift.
+pub fn handle_key(_s: &mut AppState, _event: KeyEvent) -> Effects {
+    Effects::none()
+}
+
+/// A typed character, already decoded from UTF-16 by the floor. The
+/// starter has no text input.
+pub fn handle_char(_s: &mut AppState, _ch: char) -> Effects {
+    Effects::none()
 }
 
 /// The text in the header strip: the document's name, a `*` when it has
@@ -1618,5 +1755,154 @@ c"
             handle_fetch(&mut s),
             Effects::many([Effect::Repaint, Effect::Fetch(EXAMPLE_URL.to_owned())])
         );
+    }
+
+    // --- pointer, key, char: the input floor's app half -----------------
+
+    fn down(x: f32, y: f32) -> PointerEvent {
+        PointerEvent::Down {
+            pos: Point { x, y },
+            button: MouseButton::Left,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// A left-button press IS the click: counted, remembered, repainted.
+    #[test]
+    fn a_left_press_is_the_click() {
+        let mut s = AppState::default();
+        assert_eq!(
+            handle_pointer(&mut s, down(10.0, 20.0)),
+            Effects::one(Effect::Repaint)
+        );
+        assert_eq!(s.clicks, 1);
+        assert_eq!(s.last_click, Some(Point { x: 10.0, y: 20.0 }));
+    }
+
+    /// The other buttons are delivered and are not clicks: nothing
+    /// changes, nothing is asked for. (A context menu would go here.)
+    #[test]
+    fn other_buttons_are_not_clicks() {
+        let mut s = AppState::default();
+        for button in [MouseButton::Right, MouseButton::Middle] {
+            assert_eq!(
+                handle_pointer(
+                    &mut s,
+                    PointerEvent::Down {
+                        pos: Point { x: 5.0, y: 5.0 },
+                        button,
+                        modifiers: Modifiers::NONE,
+                    }
+                ),
+                Effects::none()
+            );
+        }
+        assert_eq!(
+            s,
+            AppState::default(),
+            "no button but Left changes anything"
+        );
+    }
+
+    /// Move, Up, DoubleClick and Wheel arrive with positions and are
+    /// the app's to interpret; the starter interprets none of them.
+    #[test]
+    fn move_up_double_click_and_wheel_do_nothing_in_the_starter() {
+        let mut s = AppState::default();
+        let p = Point { x: 1.0, y: 2.0 };
+        let none = Effects::none();
+        assert_eq!(
+            handle_pointer(
+                &mut s,
+                PointerEvent::Move {
+                    pos: p,
+                    modifiers: Modifiers::NONE
+                }
+            ),
+            none
+        );
+        assert_eq!(
+            handle_pointer(
+                &mut s,
+                PointerEvent::Up {
+                    pos: p,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::NONE
+                }
+            ),
+            none
+        );
+        assert_eq!(
+            handle_pointer(
+                &mut s,
+                PointerEvent::DoubleClick {
+                    pos: p,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::NONE
+                }
+            ),
+            none
+        );
+        assert_eq!(
+            handle_pointer(
+                &mut s,
+                PointerEvent::Wheel {
+                    pos: p,
+                    delta: 120,
+                    modifiers: Modifiers::NONE
+                }
+            ),
+            none
+        );
+        assert_eq!(handle_pointer(&mut s, PointerEvent::CaptureLost), none);
+        assert_eq!(s, AppState::default());
+    }
+
+    /// Every key, pressed or repeated, with any modifiers: the starter
+    /// binds none. The complete list is iterated so a Key added later
+    /// fails here until it has been decided.
+    #[test]
+    fn no_key_is_bound_in_the_starter() {
+        let mut s = AppState::default();
+        let keys = [
+            Key::Escape,
+            Key::Enter,
+            Key::Backspace,
+            Key::Delete,
+            Key::Tab,
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Home,
+            Key::End,
+            Key::Space,
+            Key::Other(0xFF),
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            assert_eq!(
+                handle_key(
+                    &mut s,
+                    KeyEvent {
+                        key,
+                        modifiers: Modifiers::NONE,
+                        repeat: i % 2 == 1
+                    }
+                ),
+                Effects::none(),
+                "{key:?}"
+            );
+        }
+        assert_eq!(s, AppState::default());
+    }
+
+    /// A typed character: the starter has no text input. Derived apps
+    /// start here.
+    #[test]
+    fn no_char_is_consumed_in_the_starter() {
+        let mut s = AppState::default();
+        assert_eq!(handle_char(&mut s, 'a'), Effects::none());
+        assert_eq!(handle_char(&mut s, '\u{1F600}'), Effects::none());
+        assert_eq!(s, AppState::default());
     }
 }
