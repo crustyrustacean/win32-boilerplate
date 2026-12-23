@@ -33,6 +33,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
@@ -50,7 +51,7 @@ use super::menu::Menu;
 use super::message;
 use super::paint;
 use super::theme;
-use crate::app::{self, AppState, Command, Effect, Point};
+use crate::app::{self, AppState, Command, Effect, Effects, Point};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -286,7 +287,7 @@ fn on_size(hwnd: HWND, lparam: LPARAM) -> windows::core::Result<LRESULT> {
     let width = (lparam.0 & 0xFFFF) as u32;
     let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
     let effect = bundle(hwnd).with(|s| app::handle_resize(s, width, height));
-    act(hwnd, effect.unwrap_or(Effect::Nothing));
+    act(hwnd, effect.unwrap_or_else(Effects::none));
     // The render target resizes in pixels; the app reasons in DIPs.
     if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
         bundle(hwnd)
@@ -335,7 +336,7 @@ fn on_copydata(hwnd: HWND, lparam: LPARAM) -> LRESULT {
 unsafe fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
     let effect = bundle(hwnd).with(|s| app::handle_dpi_changed(s, dpi));
-    act(hwnd, effect.unwrap_or(Effect::Nothing));
+    act(hwnd, effect.unwrap_or_else(Effects::none));
     // The target is rebuilt on the next paint, at the new DPI.
     bundle(hwnd).with_bundle(|b| b.renderer.dpi_changed());
     // The suggested RECT. A null lParam is not a RECT: a message
@@ -374,7 +375,7 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
         .with_bundle(|b| b.renderer.dpi(hwnd))
         .unwrap_or((96.0, 96.0));
     let effect = bundle(hwnd).with(|s| app::handle_click(s, px_to_dip(x, y, dpi)));
-    act(hwnd, effect.unwrap_or(Effect::Nothing));
+    act(hwnd, effect.unwrap_or_else(Effects::none));
 }
 
 /// `WM_SETTINGCHANGE`: a system setting changed. lParam masquerades as a
@@ -445,7 +446,7 @@ fn on_command(
         // above, so a new pure command needs no floor edit at all.
         Some(command) => {
             let effect = bundle(hwnd).with(|s| app::handle_command(s, command));
-            act(hwnd, effect.unwrap_or(Effect::Nothing));
+            act(hwnd, effect.unwrap_or_else(Effects::none));
         }
         None => {
             // Not ours: an id from some other source.
@@ -473,7 +474,7 @@ unsafe fn on_worker_done(hwnd: HWND, lparam: LPARAM) {
             // Windows convention, and NOT the last file's layout ([PAIN] #40).
             bundle(hwnd)
                 .with(app::handle_fetch_done)
-                .unwrap_or(Effect::Nothing);
+                .unwrap_or_else(Effects::none);
             act(hwnd, install_document(hwnd, body, None, file::Layout::NEW));
         }
         Err(reason) => {
@@ -556,7 +557,10 @@ fn may_discard(hwnd: HWND, intent: app::Pending) -> bool {
                     // nothing was saved - so the whole request is off, the
                     // way Windows' own apps behave. The document is still
                     // dirty and still here.
-                    matches!(save_file(hwnd), Ok(Effect::Repaint))
+                    // `requests_repaint`: a save that wrote something
+                    // repaints (the star leaves the title); a cancelled Save As
+                    // returns the empty list and the whole request is off.
+                    matches!(save_file(hwnd), Ok(e) if e.requests_repaint())
                 }
                 Some(app::ConsentOutcome::Proceed) => true,
                 _ => false,
@@ -576,7 +580,7 @@ fn new_document(hwnd: HWND) {
             b.file_layout = file::Layout::NEW;
             app::handle_command(&mut b.state, Command::New)
         });
-        act(hwnd, effect.unwrap_or(Effect::Nothing));
+        act(hwnd, effect.unwrap_or_else(Effects::none));
     }
 }
 
@@ -596,12 +600,12 @@ fn close(hwnd: HWND) -> windows::core::Result<()> {
 /// ([PAIN] #20), so no borrow of the bundle may be alive while it is up.
 /// Everything the dialog needs is copied out first; the bundle is touched
 /// again only after the dialog has returned.
-fn open_file(hwnd: HWND) -> windows::core::Result<Effect> {
+fn open_file(hwnd: HWND) -> windows::core::Result<Effects> {
     // Owned copy; the borrow ends here.
     let current = bundle(hwnd).read(|s| s.doc.path.clone()).flatten();
     // PUMPS. Fresh fetches afterwards.
     let Some(path) = dialog::choose(hwnd, Which::Open, current.as_deref()) else {
-        return Ok(Effect::Nothing); // cancelled, or failed (already logged)
+        return Ok(Effects::none()); // cancelled, or failed (already logged)
     };
     open_path(hwnd, path)
 }
@@ -634,7 +638,7 @@ fn install_document(
     text: String,
     path: Option<std::path::PathBuf>,
     layout: file::Layout,
-) -> Effect {
+) -> Effects {
     let effect = bundle(hwnd).with_bundle(|b| {
         b.file_layout = layout;
         match path {
@@ -642,21 +646,20 @@ fn install_document(
             None => app::handle_replace(&mut b.state, text),
         }
     });
-    effect.unwrap_or(Effect::Nothing)
+    effect.unwrap_or_else(Effects::none)
 }
 
 /// Opens a specific file: the dialog path above, a launch argument, or a
 /// handoff from a second instance. Reads it (the floor), hands the app
 /// owned data. Same error wording as every other open.
-fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effect> {
+fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effects> {
     // The floor classifies; the app words it.
     let file = match file::read(&path) {
         Ok(file) => file,
         Err(kind) => {
-            return Ok(Effect::Report(app::describe(&app::Incident::OpenFailed {
-                path,
-                kind,
-            })));
+            return Ok(Effects::one(Effect::Report(app::describe(
+                &app::Incident::OpenFailed { path, kind },
+            ))));
         }
     };
     let file::Text { text, layout } = file;
@@ -665,7 +668,7 @@ fn open_path(hwnd: HWND, path: std::path::PathBuf) -> windows::core::Result<Effe
 
 /// File > Save: ask for a name if the document has none, write it, tell
 /// the app. Same borrow discipline as `open_file`.
-fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
+fn save_file(hwnd: HWND) -> windows::core::Result<Effects> {
     // Owned copy; the borrow ends here.
     let (current, text, layout) = bundle(hwnd)
         .with_bundle(|b| {
@@ -682,7 +685,7 @@ fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
             // Unnamed: this is "Save As" by another name.
             // PUMPS. Nothing below uses a pointer from above.
             let Some(path) = dialog::choose(hwnd, Which::Save, None) else {
-                return Ok(Effect::Nothing);
+                return Ok(Effects::none());
             };
             path
         }
@@ -691,14 +694,13 @@ fn save_file(hwnd: HWND) -> windows::core::Result<Effect> {
     // remembered from the read, if this is the file that was read.
     let doc = file::Text { text, layout };
     if let Err(kind) = file::write(&path, &doc) {
-        return Ok(Effect::Report(app::describe(&app::Incident::SaveFailed {
-            path,
-            kind,
-        })));
+        return Ok(Effects::one(Effect::Report(app::describe(
+            &app::Incident::SaveFailed { path, kind },
+        ))));
     }
     // The app remembers the path, so the next Save does not ask again.
     let effect = bundle(hwnd).with(|s| app::handle_save_done(s, path));
-    Ok(effect.unwrap_or(Effect::Nothing))
+    Ok(effect.unwrap_or_else(Effects::none))
 }
 
 /// The `dwData` tag of the one WM_COPYDATA message this app sends: a
@@ -779,8 +781,8 @@ fn px_to_dip(x: i32, y: i32, dpi: (f32, f32)) -> Point {
 /// the state. Every dispatch arm goes through here, so the title (the
 /// document, dirty, busy - what the taskbar and Alt+Tab show) can never
 /// go stale after a handler, whatever changed it.
-fn act(hwnd: HWND, effect: Effect) {
-    execute(hwnd, effect);
+fn act(hwnd: HWND, effects: Effects) {
+    execute(hwnd, effects);
     refresh_title(hwnd);
 }
 
@@ -797,7 +799,19 @@ fn refresh_title(hwnd: HWND) {
 /// The only place an [`Effect`] becomes a Win32 call: the effects engine.
 /// Every arm above funnels through `act`, so adding an effect variant
 /// means exactly one new arm below and a rule (with a test) in `app.rs`.
-fn execute(hwnd: HWND, effect: Effect) {
+///
+/// Executes the list in order, one call per effect - and nothing else.
+/// The old `Fetch` arm used to hide an `InvalidateRect` here; a handler
+/// now SAYS it wants a repaint (`[Repaint, Fetch]`), so the floor adds
+/// nothing the app did not ask for.
+fn execute(hwnd: HWND, effects: Effects) {
+    for effect in effects.into_iter() {
+        execute_one(hwnd, effect);
+    }
+}
+
+/// One effect -> one Win32 call.
+fn execute_one(hwnd: HWND, effect: Effect) {
     match effect {
         // Through the queue, never UpdateWindow: that paints now, on this
         // stack ([PAIN] #3).
@@ -811,10 +825,8 @@ fn execute(hwnd: HWND, effect: Effect) {
         Effect::Fetch(url) => {
             // Off the UI thread ([PAIN] #22): the worker fetches and
             // posts MSG_DONE; nothing is borrowed across the wait. The
-            // handler already set `fetching`; repaint so the header shows
-            // it, then hand the URL to the worker.
-            // SAFETY: plain Win32 call.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            // handler already set `fetching` AND asked for the repaint
+            // that shows it - this arm only hands the URL to the worker.
             bridge::spawn(
                 hwnd,
                 Box::new(move || bridge::Outcome {
@@ -823,7 +835,22 @@ fn execute(hwnd: HWND, effect: Effect) {
                 }),
             );
         }
-        Effect::Nothing => {}
+        Effect::Capture(take) => {
+            // Mouse capture, for a drag that leaves the client area: with
+            // it, the window keeps receiving `WM_MOUSEMOVE` and the
+            // matching `WM_LBUTTONUP` wherever the pointer is. Released
+            // on `Up`, on `Escape`, and `WM_CAPTURECHANGED` tells the app
+            // if Windows took it away first (so drag state cannot stick).
+            if take {
+                // SAFETY: plain Win32 call; any window of this thread may
+                // take the capture. Fails harmlessly if it is not ours to take.
+                let _ = unsafe { SetCapture(hwnd) };
+            } else {
+                // SAFETY: plain Win32 call; releases only if THIS window
+                // holds the capture, and is a no-op otherwise.
+                let _ = unsafe { ReleaseCapture() };
+            }
+        }
     }
 }
 

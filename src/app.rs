@@ -419,39 +419,41 @@ pub const EXAMPLE_URL: &str = "https://example.com/";
 /// The user asked for a fetch. One at a time: while one is in flight the
 /// request is ignored - a second would deliver two results for one
 /// `fetching` flag, and the app, not the floor, owns that rule.
-pub fn handle_fetch(s: &mut AppState) -> Effect {
+pub fn handle_fetch(s: &mut AppState) -> Effects {
     if s.fetching {
-        return Effect::Nothing;
+        return Effects::none();
     }
     s.fetching = true;
-    Effect::Fetch(EXAMPLE_URL.to_owned())
+    // BOTH, said here: the repaint that shows "fetching...", then the
+    // work. The floor's `Fetch` arm no longer sneaks an InvalidateRect in.
+    Effects::many([Effect::Repaint, Effect::Fetch(EXAMPLE_URL.to_owned())])
 }
 
 /// The fetch finished. The body is installed as the document by the
 /// floor through the same door as every other replacement (see
 /// `handle_replace`); this only ends the "fetching" state.
-pub fn handle_fetch_done(s: &mut AppState) -> Effect {
+pub fn handle_fetch_done(s: &mut AppState) -> Effects {
     s.fetching = false;
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 /// A document that came from no file - a fetched body - with no path,
 /// and dirty (it exists nowhere on disk). New is NOT this: New is
 /// `handle_command(Command::New)`, which yields the clean, empty
 /// default document (a fresh window must not ask "save changes?").
-pub fn handle_replace(s: &mut AppState, text: String) -> Effect {
+pub fn handle_replace(s: &mut AppState, text: String) -> Effects {
     s.doc = Doc {
         text,
         path: None,
         dirty: true,
     };
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 /// The fetch failed; `error` is already worded for the user.
-pub fn handle_fetch_failed(s: &mut AppState, notice: Notice) -> Effect {
+pub fn handle_fetch_failed(s: &mut AppState, notice: Notice) -> Effects {
     s.fetching = false;
-    Effect::Report(notice)
+    Effects::one(Effect::Report(notice))
 }
 
 // ---------------------------------------------------------------------------
@@ -668,18 +670,92 @@ pub enum Effect {
     /// moves to the worker, and the state is never borrowed across the
     /// wait (the UI thread keeps pumping meanwhile).
     Fetch(String),
+    /// Take (`true`) or release (`false`) the mouse capture, so a drag
+    /// keeps reporting `Move` after the pointer leaves the client area.
+    /// Paired by construction: the app releases on `Up`, on `Escape`, and
+    /// is told `CaptureLost` if Windows takes it away.
+    Capture(bool),
+}
+
+/// A handler's whole answer: zero or more [`Effect`]s, in the order the
+/// floor executes them. Owned data, like a single `Effect`.
+///
+/// There is no `Nothing` variant any more - "do nothing" is the empty
+/// list - so the floor has no arm it can forget to handle, and a handler
+/// that wants a repaint AND some work says both. ([PAIN] hiding an
+/// `InvalidateRect` inside the floor's `Fetch` arm was the smell.)
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Effects(Vec<Effect>);
+
+impl Effects {
     /// Do nothing.
-    Nothing,
+    pub fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Exactly one effect.
+    pub fn one(effect: Effect) -> Self {
+        Self(vec![effect])
+    }
+
+    /// Several, in order.
+    pub fn many(effects: impl IntoIterator<Item = Effect>) -> Self {
+        Self(effects.into_iter().collect())
+    }
+
+    /// Append one more; the builder shape for a handler with branches.
+    pub fn push(&mut self, effect: Effect) {
+        self.0.push(effect);
+    }
+
+    /// The list, to execute in order.
+    pub fn as_slice(&self) -> &[Effect] {
+        &self.0
+    }
+
+    /// Whether there is nothing to execute.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether a [`Effect::Repaint`] is among them. The floor asks this
+    /// after a file dialog ("did anything change?") instead of matching a
+    /// single value.
+    pub fn requests_repaint(&self) -> bool {
+        self.0.contains(&Effect::Repaint)
+    }
+}
+
+/// By value: `for effect in effects` consumes the list - what `execute`
+/// does. A real trait impl rather than an inherent `into_iter`, so the
+/// name means what every Rust reader expects (and clippy agrees).
+impl IntoIterator for Effects {
+    type Item = Effect;
+    type IntoIter = std::vec::IntoIter<Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// By reference: iterate without consuming, for a test or a reader.
+impl<'a> IntoIterator for &'a Effects {
+    type Item = &'a Effect;
+    type IntoIter = std::slice::Iter<'a, Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
 }
 
 /// The window was resized to `width` x `height` pixels.
 ///
 /// Records the size and asks for no repaint: the window class carries
 /// `CS_HREDRAW | CS_VREDRAW`, so the OS invalidates on resize itself.
-pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effect {
+pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effects {
     s.size = (width, height);
     // The window class repaints on resize (CS_HREDRAW | CS_VREDRAW).
-    Effect::Nothing
+    Effects::none()
 }
 
 /// The user clicked at `pos`, in client-area DIPs (the floor converted
@@ -688,10 +764,10 @@ pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effect {
 /// Counts the click, remembers where, and asks for a repaint - the window
 /// is a pure function of [`AppState`], so the marker appears on the next
 /// `WM_PAINT`, not during this call.
-pub fn handle_click(s: &mut AppState, pos: Point) -> Effect {
+pub fn handle_click(s: &mut AppState, pos: Point) -> Effects {
     s.clicks += 1;
     s.last_click = Some(pos);
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 /// The text in the header strip: the document's name, a `*` when it has
@@ -754,14 +830,14 @@ pub fn status_text(s: &AppState) -> Vec<String> {
 /// an unrelated settings broadcast does not repaint the world. A future
 /// setting (locale, text scaling) extends this handler; it does not get a
 /// new message arm.
-pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect {
+pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effects {
     let theme = theme_for(choice);
     if s.theme == theme && s.high_contrast == choice.high_contrast {
-        Effect::Nothing
+        Effects::none()
     } else {
         s.theme = theme;
         s.high_contrast = choice.high_contrast;
-        Effect::Repaint
+        Effects::one(Effect::Repaint)
     }
 }
 
@@ -774,21 +850,21 @@ pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effect 
 /// `Open` and `Save` become file dialogs and I/O; `Exit` becomes
 /// `DestroyWindow`. The app still names them, so the menu is the app's
 /// data and the floor's behaviour follows it.
-pub fn handle_command(s: &mut AppState, command: Command) -> Effect {
+pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
     match command {
         // The floor asks `discard_prompt` first; reaching here means the
         // document was clean (or the user already said yes).
         Command::New => {
             s.doc = Doc::default();
-            Effect::Repaint
+            Effects::one(Effect::Repaint)
         }
         // Intercepted by the floor; reaching here means the floor has no
         // implementation yet, so the honest answer is "nothing happened".
         Command::Fetch => handle_fetch(s),
-        Command::Open | Command::Save | Command::Exit => Effect::Nothing,
+        Command::Open | Command::Save | Command::Exit => Effects::none(),
         // The box is platform work; the WORDS are the app's, as an owned
         // Notice ([PAIN] #21, handled by construction, as ever).
-        Command::About => Effect::Report(about()),
+        Command::About => Effects::one(Effect::Report(about())),
     }
 }
 
@@ -875,9 +951,9 @@ pub enum Consent {
 /// scale, or the user changed the scale). The floor has already resized
 /// the window to Windows' suggestion; the app records the fact and
 /// repaints - every layout depends on it.
-pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effect {
+pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effects {
     s.dpi = dpi;
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 /// The floor read a file: replace the document with its `text`, remember
@@ -886,23 +962,23 @@ pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effect {
 /// Pure - the floor did the reading (win/file.rs) and hands over owned
 /// data; the app decides what it means. Repaints, because the window is a
 /// pure function of the state and the state just changed.
-pub fn handle_load(s: &mut AppState, text: String, path: std::path::PathBuf) -> Effect {
+pub fn handle_load(s: &mut AppState, text: String, path: std::path::PathBuf) -> Effects {
     s.doc = Doc {
         text,
         path: Some(path),
         dirty: false,
     };
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 /// The floor wrote the file at `path`: the document is clean, and the
 /// path is remembered so the next Save does not ask again. The path
 /// comes in here rather than being poked into the state by the floor -
 /// every mutation of `AppState` is an app function (\[PAIN\] #41).
-pub fn handle_save_done(s: &mut AppState, path: std::path::PathBuf) -> Effect {
+pub fn handle_save_done(s: &mut AppState, path: std::path::PathBuf) -> Effects {
     s.doc.path = Some(path);
     s.doc.dirty = false;
-    Effect::Repaint
+    Effects::one(Effect::Repaint)
 }
 
 // No window needed: call a handler, check the state and the effect.
@@ -916,8 +992,14 @@ mod tests {
     fn a_click_is_counted_and_remembered() {
         let mut s = AppState::default();
         let p = |x, y| Point { x, y };
-        assert_eq!(handle_click(&mut s, p(10.0, 20.0)), Effect::Repaint);
-        assert_eq!(handle_click(&mut s, p(30.0, 40.0)), Effect::Repaint);
+        assert_eq!(
+            handle_click(&mut s, p(10.0, 20.0)),
+            Effects::one(Effect::Repaint)
+        );
+        assert_eq!(
+            handle_click(&mut s, p(30.0, 40.0)),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.clicks, 2);
         assert_eq!(s.last_click, Some(p(30.0, 40.0)));
     }
@@ -966,7 +1048,10 @@ c"
         );
         assert_eq!(status_text(&s)[1], "high contrast");
         // A scaled monitor shows its scale; 100% shows nothing.
-        assert_eq!(handle_dpi_changed(&mut s, 144), Effect::Repaint);
+        assert_eq!(
+            handle_dpi_changed(&mut s, 144),
+            Effects::one(Effect::Repaint)
+        );
         let panes = status_text(&s);
         assert_eq!(panes, ["3 lines, 5 characters", "150%", "high contrast"]);
     }
@@ -994,7 +1079,7 @@ c"
         let path = std::path::PathBuf::from("notes.txt");
         assert_eq!(
             handle_load(&mut s, "new".into(), path.clone()),
-            Effect::Repaint
+            Effects::one(Effect::Repaint)
         );
         assert_eq!(
             s.doc,
@@ -1021,7 +1106,7 @@ c"
         // Saved: the star goes, and the path is remembered by the app.
         assert_eq!(
             handle_save_done(&mut s, "saved.txt".into()),
-            Effect::Repaint
+            Effects::one(Effect::Repaint)
         );
         assert!(!s.doc.dirty);
         assert_eq!(
@@ -1039,7 +1124,7 @@ c"
     #[test]
     fn a_resize_records_the_size_and_requests_no_repaint() {
         let mut s = AppState::default();
-        assert_eq!(handle_resize(&mut s, 640, 480), Effect::Nothing);
+        assert_eq!(handle_resize(&mut s, 640, 480), Effects::none());
         assert_eq!(s.size, (640, 480));
     }
 
@@ -1117,13 +1202,13 @@ c"
         // The user flips to dark: state changes, repaint requested.
         assert_eq!(
             handle_settings_changed(&mut s, ThemeChoice::DARK),
-            Effect::Repaint
+            Effects::one(Effect::Repaint)
         );
         assert_eq!(s.theme, DARK);
         // The same broadcast again (apps get echoes): no repaint.
         assert_eq!(
             handle_settings_changed(&mut s, ThemeChoice::DARK),
-            Effect::Nothing
+            Effects::none()
         );
         // High Contrast wins over the running dark theme.
         let hc = ThemeChoice {
@@ -1131,7 +1216,10 @@ c"
             high_contrast: true,
             system: None,
         };
-        assert_eq!(handle_settings_changed(&mut s, hc), Effect::Repaint);
+        assert_eq!(
+            handle_settings_changed(&mut s, hc),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.theme, HIGH_CONTRAST);
     }
 
@@ -1196,7 +1284,10 @@ c"
         assert_eq!(a.question, None, "information, not a question");
         // And it rides the effects engine like every other message.
         let mut s = AppState::default();
-        assert_eq!(handle_command(&mut s, Command::About), Effect::Report(a));
+        assert_eq!(
+            handle_command(&mut s, Command::About),
+            Effects::one(Effect::Report(a))
+        );
     }
 
     #[test]
@@ -1209,10 +1300,13 @@ c"
             },
             ..AppState::default()
         };
-        assert_eq!(handle_command(&mut s, Command::New), Effect::Repaint);
+        assert_eq!(
+            handle_command(&mut s, Command::New),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.doc, Doc::default());
         for c in [Command::Open, Command::Save, Command::Exit] {
-            assert_eq!(handle_command(&mut s, c), Effect::Nothing);
+            assert_eq!(handle_command(&mut s, c), Effects::none());
         }
         assert_eq!(s.doc, Doc::default(), "the pending commands change nothing");
     }
@@ -1267,12 +1361,18 @@ c"
     fn a_new_document_is_empty_and_replaces_the_old() {
         let mut s = AppState::default();
         handle_load(&mut s, "old".into(), "old.txt".into());
-        assert_eq!(handle_command(&mut s, Command::New), Effect::Repaint);
+        assert_eq!(
+            handle_command(&mut s, Command::New),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.doc.text, "");
         assert!(!s.doc.is_named(), "New forgets the old path");
         assert!(!s.doc.dirty, "an empty new document is not dirty");
         // and a FETCHED body: no path, and dirty.
-        assert_eq!(handle_replace(&mut s, "body".into()), Effect::Repaint);
+        assert_eq!(
+            handle_replace(&mut s, "body".into()),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.doc.text, "body");
         assert!(!s.doc.is_named());
         assert!(s.doc.dirty);
@@ -1282,15 +1382,21 @@ c"
     fn a_fetch_lifecycle_is_pure_state() {
         let mut s = AppState::default();
         assert!(!s.fetching);
-        assert_eq!(handle_fetch(&mut s), Effect::Fetch(EXAMPLE_URL.to_owned()));
+        assert_eq!(
+            handle_fetch(&mut s),
+            Effects::many([Effect::Repaint, Effect::Fetch(EXAMPLE_URL.to_owned())])
+        );
         assert!(s.fetching);
         assert!(title_text(&s).contains("(fetching...)"));
 
         // The floor ends the fetch, then installs the body through the
         // same door as every other replacement.
-        assert_eq!(handle_fetch_done(&mut s), Effect::Repaint);
+        assert_eq!(handle_fetch_done(&mut s), Effects::one(Effect::Repaint));
         assert!(!s.fetching);
-        assert_eq!(handle_replace(&mut s, "hello".into()), Effect::Repaint);
+        assert_eq!(
+            handle_replace(&mut s, "hello".into()),
+            Effects::one(Effect::Repaint)
+        );
         assert_eq!(s.doc.text, "hello");
         assert!(s.doc.dirty, "a fetched document is unsaved");
         assert!(!s.doc.is_named());
@@ -1302,7 +1408,7 @@ c"
         s.fetching = true;
         assert_eq!(
             handle_fetch_failed(&mut s, err.clone()),
-            Effect::Report(err)
+            Effects::one(Effect::Report(err))
         );
         assert!(!s.fetching);
     }
@@ -1310,9 +1416,12 @@ c"
     #[test]
     fn fetch_is_a_menu_command_that_returns_the_effect() {
         let mut s = AppState::default();
+        // The menu command carries BOTH effects, in order: the repaint
+        // that shows the busy state, then the work - said by the handler,
+        // not hidden in the floor's Fetch arm.
         assert_eq!(
             handle_command(&mut s, Command::Fetch),
-            Effect::Fetch(EXAMPLE_URL.to_owned())
+            Effects::many([Effect::Repaint, Effect::Fetch(EXAMPLE_URL.to_owned())])
         );
         assert!(s.fetching, "asking marks it in flight");
     }
@@ -1321,10 +1430,10 @@ c"
     fn a_second_fetch_while_one_is_in_flight_is_ignored() {
         let mut s = AppState::default();
         assert!(matches!(
-            handle_command(&mut s, Command::Fetch),
-            Effect::Fetch(_)
+            handle_command(&mut s, Command::Fetch).as_slice(),
+            [Effect::Repaint, Effect::Fetch(_)]
         ));
-        assert_eq!(handle_command(&mut s, Command::Fetch), Effect::Nothing);
+        assert_eq!(handle_command(&mut s, Command::Fetch), Effects::none());
     }
 
     // --- unsaved changes -----------------------------------------------
@@ -1464,5 +1573,50 @@ c"
         assert_eq!(s.clicks, 0);
         assert_eq!(s.last_click, None);
         assert_eq!(s.size, (0, 0));
+    }
+
+    // --- Effects: a handler's whole answer, in order --------------------
+
+    /// The empty answer is a value, not a variant: nothing to execute is
+    /// an empty list, so `execute` has no `Nothing` arm to forget.
+    #[test]
+    fn effects_none_is_empty_and_one_holds_its_effect() {
+        assert!(Effects::none().is_empty());
+        let one = Effects::one(Effect::Repaint);
+        assert_eq!(one.as_slice(), &[Effect::Repaint]);
+        assert!(!one.is_empty());
+    }
+
+    /// Order is part of the answer: `Fetch` must be asked for AFTER the
+    /// repaint that shows "fetching...", and the list preserves it.
+    #[test]
+    fn effects_many_keeps_order_and_push_appends() {
+        let mut e = Effects::many([Effect::Repaint, Effect::Fetch("u".into())]);
+        assert_eq!(e.as_slice(), &[Effect::Repaint, Effect::Fetch("u".into())]);
+        e.push(Effect::Capture(true));
+        assert_eq!(e.as_slice().last(), Some(&Effect::Capture(true)));
+    }
+
+    /// The floor asks this after a file dialog: "did anything change?"
+    /// It must be true only when a Repaint is in the list.
+    #[test]
+    fn effects_requests_repaint_iff_a_repaint_is_in_it() {
+        assert!(Effects::one(Effect::Repaint).requests_repaint());
+        assert!(!Effects::none().requests_repaint());
+        assert!(!Effects::one(Effect::Capture(true)).requests_repaint());
+        let both = Effects::many([Effect::Capture(true), Effect::Repaint]);
+        assert!(both.requests_repaint());
+    }
+
+    /// A fetch asks for BOTH: the repaint that shows the busy state, and
+    /// the work itself. The floor no longer hides an InvalidateRect inside
+    /// `execute(Fetch)` - a handler says everything it wants.
+    #[test]
+    fn a_fetch_is_a_repaint_then_the_work() {
+        let mut s = AppState::default();
+        assert_eq!(
+            handle_fetch(&mut s),
+            Effects::many([Effect::Repaint, Effect::Fetch(EXAMPLE_URL.to_owned())])
+        );
     }
 }
