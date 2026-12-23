@@ -43,6 +43,17 @@ call is a person's.
   chrome. Two e2e scenarios: `canvas_drag_and_clear` and
   `wheel_position_is_client`, the latter owning [PAIN] #55.
 
+### Changed
+
+- **Three helpers where a shape was spelled repeatedly** (`e8d9eaf`,
+  `20cbf63`, `f45dd26`). `airlock::decide` is the ask-then-act body of
+  seven message arms, once, with the no-bundle rule in its doc;
+  `dpi_at` is the renderer-DPI copy-out. `d2d::band` is the four
+  full-width rects, and the body is one `let` for its fill and its clip.
+  The harness's `win::Canvas` derives what both canvas scenarios
+  derived separately - and the wheel scenario's wait is now the claim
+  (centre at the client position), where it was any-gold-then-check.
+
 ### Fixed
 
 - **The marker's outline ate the fill** ([PAIN] #56, `1ea6828`). D2D
