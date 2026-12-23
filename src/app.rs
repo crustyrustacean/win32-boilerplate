@@ -17,8 +17,9 @@
 // - [`handle_resize`]  the window was resized (pixels)
 // - [`Point`]         a position in the client area, in DIPs
 // - [`Modifiers`], [`MouseButton`], [`PointerEvent`]  the mouse's vocabulary, decoded
-// - [`handle_pointer`]  a pointer event; a left press is [`handle_click`], the rest is the app's
-// - [`Key`], [`KeyEvent`], [`handle_key`]  a key press, and the app's answer
+// - [`handle_pointer`]  the canvas's mouse policy: a press places or drags, a move carries, the release ends
+// - [`MARKER_RADIUS`]  the marker's half-width in DIPs; the hit test and the renderer share it
+// - [`Key`], [`KeyEvent`], [`handle_key`]  a key press; Delete clears, Escape cancels a drag
 // - [`handle_char`]    a typed character, decoded from UTF-16
 // - [`title_text`], [`header_text`], [`status_text`]    the window title, the header strip, the status bar
 // - [`handle_settings_changed`]  the user changed a system setting
@@ -283,6 +284,12 @@ impl Modifiers {
         alt: false,
     };
 }
+
+/// The marker's half-width, in DIPs. The marker is a square of side
+/// `2 * MARKER_RADIUS`, centred on [`AppState::last_click`], and the
+/// hit test is "within this on both axes". The one definition: the
+/// renderer draws from it and the hit test reads it.
+pub const MARKER_RADIUS: f32 = 12.0;
 
 /// The mouse button an event belongs to. `Middle` is the wheel-click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -726,12 +733,19 @@ pub fn wants_dark_chrome(theme: Theme) -> bool {
 /// mutate this and return an [`Effect`].
 ///
 /// Not `Eq`: it holds a [`Point`], whose `f32` coordinates are not.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     /// Clicks so far.
     pub clicks: u32,
-    /// Last click, in client-area DIPs. `None` until the first.
+    /// Where the marker is, in client-area DIPs - placed by a press,
+    /// carried by a drag, moved to the pointer by the wheel, cleared by
+    /// Delete. `None` until the first, and after a clear.
     pub last_click: Option<Point>,
+    /// A drag is in progress: the button went down on (or placed) the
+    /// marker and has not come up. Moves carry the marker only while
+    /// this is set. The floor holds mouse capture for exactly as long,
+    /// because the app asked it to ([`Effect::Capture`]).
+    pub dragging: bool,
     /// Client size in pixels, kept current on resize.
     pub size: (u32, u32),
     /// The palette the window is drawn with. Set at startup from the
@@ -780,6 +794,7 @@ impl Default for AppState {
         Self {
             clicks: 0,
             last_click: None,
+            dragging: false,
             size: (0, 0),
             theme: LIGHT,
             high_contrast: false,
@@ -844,6 +859,12 @@ impl Effects {
         self.0.push(effect);
     }
 
+    /// Appends another handler's effects in order: the composition a
+    /// wrapper needs ("capture, then whatever the placement asks for").
+    pub fn extend(&mut self, effects: impl IntoIterator<Item = Effect>) {
+        self.0.extend(effects);
+    }
+
     /// The list, to execute in order.
     pub fn as_slice(&self) -> &[Effect] {
         &self.0
@@ -894,47 +915,119 @@ pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effects {
     Effects::none()
 }
 
-/// The user clicked at `pos`, in client-area DIPs (the floor converted
-/// from the pixels Win32 reported, so this never sees the monitor's scale).
-///
-/// Counts the click, remembers where, and asks for a repaint - the window
-/// is a pure function of [`AppState`], so the marker appears on the next
-/// `WM_PAINT`, not during this call.
-pub fn handle_click(s: &mut AppState, pos: Point) -> Effects {
-    s.clicks += 1;
-    s.last_click = Some(pos);
-    Effects::one(Effect::Repaint)
-}
-
 /// A pointer event, in the app's vocabulary ([`PointerEvent`]). The
-/// starter's whole mouse policy is one rule: a left press is a click
-/// ([`handle_click`]). Every other event is delivered and means nothing
-/// yet, so it changes nothing and asks for nothing. No wildcard arm:
-/// a variant added to `PointerEvent` fails this `match` until it has
-/// been decided.
+/// canvas's whole mouse policy:
+///
+/// - a left press ON the marker starts a drag; a press elsewhere places
+///   the marker there and starts a drag from it. Either way the app asks
+///   for capture, so the drag survives leaving the window.
+/// - a move carries the marker while dragging, and is nothing otherwise.
+/// - the release ends the drag and gives capture back.
+/// - the wheel moves the marker to the pointer.
+/// - losing capture ends a drag, cleanly: no release is sent, because
+///   capture is already gone.
+///
+/// No wildcard arm: a variant added to `PointerEvent` fails this `match`
+/// until it has been decided.
 pub fn handle_pointer(s: &mut AppState, event: PointerEvent) -> Effects {
     match event {
         PointerEvent::Down {
             pos,
             button: MouseButton::Left,
             ..
-        } => handle_click(s, pos),
+        } => {
+            let on_marker = s.last_click.is_some_and(|m| hit(m, pos));
+            if on_marker {
+                // A drag of what is there: no click counted, no move yet.
+                s.dragging = true;
+                Effects::one(Effect::Capture(true))
+            } else {
+                // A new placement, draggable from the press.
+                s.dragging = true;
+                let mut effects = Effects::one(Effect::Capture(true));
+                effects.extend(handle_click(s, pos));
+                effects
+            }
+        }
+        PointerEvent::Move { pos, .. } if s.dragging => {
+            s.last_click = Some(pos);
+            Effects::one(Effect::Repaint)
+        }
+        PointerEvent::Up {
+            button: MouseButton::Left,
+            ..
+        } if s.dragging => {
+            s.dragging = false;
+            Effects::one(Effect::Capture(false))
+        }
+        PointerEvent::Wheel { pos, .. } => {
+            s.last_click = Some(pos);
+            Effects::one(Effect::Repaint)
+        }
+        PointerEvent::CaptureLost if s.dragging => {
+            s.dragging = false;
+            Effects::none()
+        }
         PointerEvent::Down { .. }
         | PointerEvent::Up { .. }
         | PointerEvent::Move { .. }
-        | PointerEvent::Wheel { .. }
         | PointerEvent::DoubleClick { .. }
         | PointerEvent::CaptureLost => Effects::none(),
     }
 }
 
-/// A key event. The starter binds no keys; an app starts here. Every
-/// key is [`Key::Other`] until the app names it, so a key added to the
-/// enum is a decision, not a drift.
-pub fn handle_key(_s: &mut AppState, _event: KeyEvent) -> Effects {
-    Effects::none()
+/// Is `p` inside the marker centred at `m`? The square of half-width
+/// [`MARKER_RADIUS`], edges included.
+fn hit(m: Point, p: Point) -> bool {
+    (p.x - m.x).abs() <= MARKER_RADIUS && (p.y - m.y).abs() <= MARKER_RADIUS
 }
-
+/// Places the marker at `pos`, in client-area DIPs (the floor converted
+/// from the pixels Win32 reported, so this never sees the monitor's
+/// scale): counts the click, remembers where, and asks for a repaint -
+/// the window is a pure function of [`AppState`], so the marker appears
+/// on the next `WM_PAINT`, not during this call.
+///
+/// The placement half of a press; [`handle_pointer`] decides when a
+/// press is a placement and when it is the start of a drag.
+pub fn handle_click(s: &mut AppState, pos: Point) -> Effects {
+    s.clicks += 1;
+    s.last_click = Some(pos);
+    Effects::one(Effect::Repaint)
+}
+/// A key event. The canvas binds three: Delete or Backspace clears the
+/// marker (and releases capture if a drag was in progress); Escape
+/// cancels a drag, keeping the marker where it was last drawn. Every
+/// other key is the app's to bind.
+pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
+    match event.key {
+        Key::Delete | Key::Backspace => {
+            let mut effects = Effects::none();
+            if s.dragging {
+                s.dragging = false;
+                effects.push(Effect::Capture(false));
+            }
+            if s.last_click.take().is_some() {
+                effects.push(Effect::Repaint);
+            }
+            effects
+        }
+        Key::Escape if s.dragging => {
+            s.dragging = false;
+            Effects::one(Effect::Capture(false))
+        }
+        Key::Escape
+        | Key::Enter
+        | Key::Tab
+        | Key::Left
+        | Key::Right
+        | Key::Up
+        | Key::Down
+        | Key::Home
+        | Key::End
+        | Key::Space
+        | Key::Other(_) => Effects::none(),
+    }
+}
 /// A typed character, already decoded from UTF-16 by the floor. The
 /// starter has no text input.
 pub fn handle_char(_s: &mut AppState, _ch: char) -> Effects {
@@ -1793,26 +1886,6 @@ c"
 
     // --- pointer, key, char: the input floor's app half -----------------
 
-    fn down(x: f32, y: f32) -> PointerEvent {
-        PointerEvent::Down {
-            pos: Point { x, y },
-            button: MouseButton::Left,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    /// A left-button press IS the click: counted, remembered, repainted.
-    #[test]
-    fn a_left_press_is_the_click() {
-        let mut s = AppState::default();
-        assert_eq!(
-            handle_pointer(&mut s, down(10.0, 20.0)),
-            Effects::one(Effect::Repaint)
-        );
-        assert_eq!(s.clicks, 1);
-        assert_eq!(s.last_click, Some(Point { x: 10.0, y: 20.0 }));
-    }
-
     /// The other buttons are delivered and are not clicks: nothing
     /// changes, nothing is asked for. (A context menu would go here.)
     #[test]
@@ -1838,71 +1911,266 @@ c"
         );
     }
 
-    /// Move, Up, DoubleClick and Wheel arrive with positions and are
-    /// the app's to interpret; the starter interprets none of them.
+    // --- the canvas: place, drag, clear ----------------------------------
+    //
+    // The marker is the demo's one 2D object. It is placed by a press,
+    // dragged by a move while the button is down (which needs mouse
+    // capture, asked for as an effect), and cleared by a key. The rules
+    // are pure: event in, state and effects out.
+
+    fn at(x: f32, y: f32) -> Point {
+        Point { x, y }
+    }
+    fn down_at(p: Point) -> PointerEvent {
+        PointerEvent::Down {
+            pos: p,
+            button: MouseButton::Left,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn up_at(p: Point) -> PointerEvent {
+        PointerEvent::Up {
+            pos: p,
+            button: MouseButton::Left,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn move_to(p: Point) -> PointerEvent {
+        PointerEvent::Move {
+            pos: p,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// A press on empty canvas places the marker under the pointer AND
+    /// takes capture: the user may drag straight from the press, and a
+    /// drag that leaves the window must keep receiving moves.
     #[test]
-    fn move_up_double_click_and_wheel_do_nothing_in_the_starter() {
+    fn a_press_places_the_marker_and_takes_capture() {
         let mut s = AppState::default();
-        let p = Point { x: 1.0, y: 2.0 };
-        let none = Effects::none();
         assert_eq!(
-            handle_pointer(
-                &mut s,
-                PointerEvent::Move {
-                    pos: p,
-                    modifiers: Modifiers::NONE
-                }
-            ),
-            none
+            handle_pointer(&mut s, down_at(at(10.0, 20.0))),
+            Effects::many([Effect::Capture(true), Effect::Repaint])
         );
+        assert_eq!(s.last_click, Some(at(10.0, 20.0)));
+        assert!(s.dragging);
+        assert_eq!(s.clicks, 1);
+    }
+
+    /// A press ON the marker does not move it or count a click; it only
+    /// takes capture, ready to drag.
+    #[test]
+    fn a_press_on_the_marker_starts_a_drag_without_moving_it() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(100.0, 100.0)));
+        let before = s.clone();
+        // Inside the marker's half-width, not at its centre.
         assert_eq!(
-            handle_pointer(
-                &mut s,
-                PointerEvent::Up {
-                    pos: p,
-                    button: MouseButton::Left,
-                    modifiers: Modifiers::NONE
-                }
-            ),
-            none
+            handle_pointer(&mut s, down_at(at(100.0 + MARKER_RADIUS - 1.0, 100.0))),
+            Effects::one(Effect::Capture(true))
         );
+        assert_eq!(s.last_click, before.last_click);
+        assert_eq!(s.clicks, before.clicks);
+        assert!(s.dragging);
+    }
+
+    /// The hit test is the marker's square: inside is a drag, exactly on
+    /// the edge is a drag (<=), outside by any amount places a new one.
+    #[test]
+    fn the_hit_test_is_the_markers_square() {
+        let r = MARKER_RADIUS;
+        for (dx, dy, hits) in [
+            (r, 0.0, true),
+            (0.0, -r, true),
+            (r + 0.5, 0.0, false),
+            (0.0, -r - 0.5, false),
+            (r * 0.7, r * 0.7, true),
+        ] {
+            // Place a marker at (100, 100), release, press at the offset.
+            let mut s = AppState::default();
+            let c = at(100.0, 100.0);
+            handle_pointer(&mut s, down_at(c));
+            handle_pointer(&mut s, up_at(c));
+            handle_pointer(&mut s, down_at(at(100.0 + dx, 100.0 + dy)));
+            // A hit drags (marker unmoved); a miss places (marker moved).
+            assert_eq!(s.last_click == Some(c), hits, "offset ({dx}, {dy})");
+        }
+    }
+    /// A move while dragging carries the marker to the pointer, and asks
+    /// for a repaint each time - the window is a pure function of state.
+    #[test]
+    fn a_move_while_dragging_carries_the_marker() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
         assert_eq!(
-            handle_pointer(
-                &mut s,
-                PointerEvent::DoubleClick {
-                    pos: p,
-                    button: MouseButton::Left,
-                    modifiers: Modifiers::NONE
-                }
-            ),
-            none
+            handle_pointer(&mut s, move_to(at(50.0, 60.0))),
+            Effects::one(Effect::Repaint)
         );
+        assert_eq!(s.last_click, Some(at(50.0, 60.0)));
+    }
+
+    /// A move with no button down is nothing: the marker stays, nothing
+    /// is asked for. This is what makes "drag" mean "button down".
+    #[test]
+    fn a_move_with_no_drag_changes_nothing() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        handle_pointer(&mut s, up_at(at(10.0, 20.0)));
+        let before = s.clone();
+        assert_eq!(
+            handle_pointer(&mut s, move_to(at(99.0, 99.0))),
+            Effects::none()
+        );
+        assert_eq!(s, before);
+    }
+
+    /// The release ends the drag and gives capture back. The marker
+    /// stays where the last move left it.
+    #[test]
+    fn the_release_ends_the_drag_and_releases_capture() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        handle_pointer(&mut s, move_to(at(50.0, 60.0)));
+        assert_eq!(
+            handle_pointer(&mut s, up_at(at(50.0, 60.0))),
+            Effects::one(Effect::Capture(false))
+        );
+        assert!(!s.dragging);
+        assert_eq!(s.last_click, Some(at(50.0, 60.0)));
+    }
+
+    /// A release when nothing is being dragged is nothing - capture is
+    /// not the app's to give back if it never took it.
+    #[test]
+    fn a_release_with_no_drag_is_nothing() {
+        let mut s = AppState::default();
+        assert_eq!(handle_pointer(&mut s, up_at(at(1.0, 1.0))), Effects::none());
+        assert!(!s.dragging);
+    }
+
+    /// The system took capture back mid-drag (the user clicked another
+    /// window). The drag ends - but capture is already gone, so there is
+    /// nothing to release. The marker stays where it was last drawn.
+    #[test]
+    fn capture_lost_ends_the_drag_without_releasing() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        handle_pointer(&mut s, move_to(at(50.0, 60.0)));
+        assert_eq!(
+            handle_pointer(&mut s, PointerEvent::CaptureLost),
+            Effects::none()
+        );
+        assert!(!s.dragging);
+        assert_eq!(s.last_click, Some(at(50.0, 60.0)));
+        // And the move that would have been the drag's next step is now
+        // nothing, because the drag is over.
+        assert_eq!(
+            handle_pointer(&mut s, move_to(at(80.0, 90.0))),
+            Effects::none()
+        );
+    }
+
+    /// CaptureLost when not dragging is noise, and is nothing.
+    #[test]
+    fn capture_lost_with_no_drag_is_nothing() {
+        let mut s = AppState::default();
+        assert_eq!(
+            handle_pointer(&mut s, PointerEvent::CaptureLost),
+            Effects::none()
+        );
+    }
+
+    /// The wheel moves the marker to the pointer: the 2D canvas's
+    /// "scroll to where I am". The position is the client position - the
+    /// floor's [PAIN] #55 - and the delta is not interpreted (one notch
+    /// or three, the marker goes to the pointer).
+    #[test]
+    fn the_wheel_moves_the_marker_to_the_pointer() {
+        let mut s = AppState::default();
         assert_eq!(
             handle_pointer(
                 &mut s,
                 PointerEvent::Wheel {
-                    pos: p,
+                    pos: at(200.0, 150.0),
                     delta: 120,
-                    modifiers: Modifiers::NONE
+                    modifiers: Modifiers::NONE,
                 }
             ),
-            none
+            Effects::one(Effect::Repaint)
         );
-        assert_eq!(handle_pointer(&mut s, PointerEvent::CaptureLost), none);
-        assert_eq!(s, AppState::default());
+        assert_eq!(s.last_click, Some(at(200.0, 150.0)));
+    }
+    fn key_press(key: Key) -> KeyEvent {
+        KeyEvent {
+            key,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        }
     }
 
-    /// Every key, pressed or repeated, with any modifiers: the starter
-    /// binds none. The complete list is iterated so a Key added later
-    /// fails here until it has been decided.
+    /// Delete (or Backspace) clears the marker: no capture to give back
+    /// when nothing is being dragged, just the repaint.
     #[test]
-    fn no_key_is_bound_in_the_starter() {
+    fn delete_clears_the_marker() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        handle_pointer(&mut s, up_at(at(10.0, 20.0)));
+        for key in [Key::Delete, Key::Backspace] {
+            handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+            handle_pointer(&mut s, up_at(at(10.0, 20.0)));
+            assert_eq!(
+                handle_key(&mut s, key_press(key)),
+                Effects::one(Effect::Repaint),
+                "{key:?}"
+            );
+            assert_eq!(s.last_click, None, "{key:?}");
+            assert!(!s.dragging);
+        }
+    }
+
+    /// Delete in the middle of a drag clears AND releases: the drag is
+    /// over, and capture must go back with it.
+    #[test]
+    fn delete_during_a_drag_clears_and_releases_capture() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        assert_eq!(
+            handle_key(&mut s, key_press(Key::Delete)),
+            Effects::many([Effect::Capture(false), Effect::Repaint])
+        );
+        assert_eq!(s.last_click, None);
+        assert!(!s.dragging);
+    }
+
+    /// Escape cancels a drag: capture goes back, the marker stays where
+    /// it was last drawn, and no repaint is needed (nothing moved).
+    #[test]
+    fn escape_cancels_a_drag_and_keeps_the_marker() {
+        let mut s = AppState::default();
+        handle_pointer(&mut s, down_at(at(10.0, 20.0)));
+        handle_pointer(&mut s, move_to(at(50.0, 60.0)));
+        assert_eq!(
+            handle_key(&mut s, key_press(Key::Escape)),
+            Effects::one(Effect::Capture(false))
+        );
+        assert!(!s.dragging);
+        assert_eq!(s.last_click, Some(at(50.0, 60.0)));
+    }
+
+    /// Escape with nothing in progress is nothing.
+    #[test]
+    fn escape_with_no_drag_is_nothing() {
+        let mut s = AppState::default();
+        assert_eq!(handle_key(&mut s, key_press(Key::Escape)), Effects::none());
+    }
+
+    /// Every OTHER key is still unbound - and the complete list is
+    /// iterated, so a Key added later fails here until it is decided.
+    #[test]
+    fn no_other_key_is_bound() {
         let mut s = AppState::default();
         let keys = [
-            Key::Escape,
             Key::Enter,
-            Key::Backspace,
-            Key::Delete,
             Key::Tab,
             Key::Left,
             Key::Right,
@@ -1913,23 +2181,15 @@ c"
             Key::Space,
             Key::Other(0xFF),
         ];
-        for (i, key) in keys.into_iter().enumerate() {
+        for key in keys {
             assert_eq!(
-                handle_key(
-                    &mut s,
-                    KeyEvent {
-                        key,
-                        modifiers: Modifiers::NONE,
-                        repeat: i % 2 == 1
-                    }
-                ),
+                handle_key(&mut s, key_press(key)),
                 Effects::none(),
                 "{key:?}"
             );
         }
         assert_eq!(s, AppState::default());
     }
-
     /// A typed character: the starter has no text input. Derived apps
     /// start here.
     #[test]

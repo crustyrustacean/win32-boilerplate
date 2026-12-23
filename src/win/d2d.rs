@@ -65,7 +65,6 @@ use crate::app::{self, Rgba, Theme};
 const MARGIN: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 60.0;
 const HEADER_TOP: f32 = 14.0;
-const MARKER_RADIUS: f32 = 12.0;
 const HEADER_FONT_SIZE: f32 = 18.0;
 const DOC_FONT_SIZE: f32 = 14.0;
 /// The status strip at the bottom of the window, in DIPs.
@@ -408,22 +407,26 @@ impl D2dRenderer {
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
 
-            // The document, in the body. CLIP: without it a long document
-            // paints over the header and past the window edge. The brush
-            // is Target's own, recolored above with the rest - creating
-            // one HERE was a `?` inside the clip pair, and an early
-            // return between Push and Pop leaves D2D's clip stack
+            // The canvas: everything between the two strips - the
+            // document, and the marker. CLIP: without it a long document
+            // paints over the header, and a marker dragged to the edge
+            // paints over a strip. Chrome is drawn outside this pair, so
+            // nothing in the canvas can ever land on it.
+            //
+            // The brushes are Target's own, recolored above with the rest
+            // - creating one HERE was a `?` inside the clip pair, and an
+            // early return between Push and Pop leaves D2D's clip stack
             // unbalanced on top of skipping ValidateRect ([PAIN] #35).
+            let body = D2D_RECT_F {
+                left: 0.0,
+                top: HEADER_HEIGHT,
+                right: frame_width,
+                bottom: frame_height - STATUS_HEIGHT,
+            };
+            target
+                .rt
+                .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
             if let Some(doc_layout) = self.doc_layout.as_ref() {
-                let body = D2D_RECT_F {
-                    left: 0.0,
-                    top: HEADER_HEIGHT,
-                    right: frame_width,
-                    bottom: frame_height - STATUS_HEIGHT,
-                };
-                target
-                    .rt
-                    .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
                 target.rt.DrawTextLayout(
                     Vector2 {
                         x: MARGIN,
@@ -433,8 +436,46 @@ impl D2dRenderer {
                     &target.doc_ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
-                target.rt.PopAxisAlignedClip();
             }
+            // The marker, in DIPs: the position is already converted (the
+            // airlock did it, from client pixels - [PAIN] #36 was a `+
+            // HEADER_HEIGHT` here that drew it 60 DIPs low). The gold fill
+            // is EXACTLY the hit-test square, 2r wide, centred on the
+            // position; the ink outline is drawn OUTSIDE it, so the gold
+            // never shrinks. [PAIN] #56: D2D centres a stroke on the
+            // rect's edge, so a stroke drawn on the fill's own rect eats
+            // 0.75 DIP of gold on every side and the captured bounding
+            // box reads 2 px small at 125% - and a stroke drawn INSIDE
+            // eats the whole width. The outline's rect is the fill grown
+            // by the full stroke width, so its inner edge lands on the
+            // fill's edge.
+            if let Some(pos) = frame.last_click {
+                let r = app::MARKER_RADIUS;
+                let (x, y) = (pos.x, pos.y);
+                target.rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: x - r,
+                        top: y - r,
+                        right: x + r,
+                        bottom: y + r,
+                    },
+                    &target.marker,
+                );
+                const STROKE: f32 = 1.5;
+                let o = STROKE / 2.0;
+                target.rt.DrawRectangle(
+                    &D2D_RECT_F {
+                        left: x - r - o,
+                        top: y - r - o,
+                        right: x + r + o,
+                        bottom: y + r + o,
+                    },
+                    &target.doc_ink,
+                    STROKE,
+                    None,
+                );
+            }
+            target.rt.PopAxisAlignedClip();
 
             // The status strip: a rule on top, the header's background
             // (it is chrome, like the header), and the panes laid out
@@ -477,27 +518,6 @@ impl D2dRenderer {
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
                 x += pane_w + MARGIN;
-            }
-
-            // The click marker, in DIPs: WM_LBUTTONDOWN gave us pixels in
-            // CLIENT coordinates (origin: the client area's top-left, which
-            // is where D2D's origin is too), and the marker must sit where
-            // the click happened on any DPI. [PAIN] #36: `+ HEADER_HEIGHT`
-            // used to be added here as if the coordinates were window-
-            // relative; the marker drew 60 DIPs below every click.
-            // The position is already in DIPs (the airlock converted), so
-            // there is nothing to rescale here.
-            if let Some(pos) = frame.last_click {
-                let (x, y, r) = (pos.x, pos.y, MARKER_RADIUS);
-                target.rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: x - r,
-                        top: y - r,
-                        right: x + r,
-                        bottom: y + r,
-                    },
-                    &target.marker,
-                );
             }
 
             // Unlike GDI's BeginPaint/EndPaint, BeginDraw/EndDraw do NOT

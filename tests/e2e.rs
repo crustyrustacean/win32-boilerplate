@@ -129,6 +129,121 @@ fn harness_capture_is_the_client_area() {
     });
 }
 
+/// The canvas floor, end to end on the real window: a marker is placed,
+/// DRAGGED - which needs mouse capture, WM_MOUSEMOVE, and a repaint per
+/// move - and cleared with a key. The drag goes out of the client area
+/// and back, so a release that never arrived in the right place still
+/// ends the drag where the pointer is. Every step reads the window's
+/// pixels, not its state.
+#[test]
+#[ignore]
+fn canvas_drag_and_clear() {
+    support::run("canvas: drag the marker, then clear it", || {
+        let mut app = App::launch(&[])?;
+        let scale = win::dpi(app.hwnd) as f32 / 96.0;
+        let px = |dips: f32| (dips * scale).round() as i32;
+        let gold = win::rgb(LIGHT.marker);
+        let whole = app.client_rect();
+        let centre = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        // Wait until the marker's CENTRE is within `tol` px of (x, y) -
+        // not merely until some gold exists, which the marker's PREVIOUS
+        // position already satisfies. The wait is the claim.
+        let marker_at = |what: &str, x: i32, y: i32, tol: i32| -> support::Result<RECT> {
+            wait_for(what, secs(5), || {
+                let r = win::capture(app.hwnd).ok()?.colour_bbox(whole, gold, 12)?;
+                let (cx, cy) = centre(r);
+                ((cx - x).abs() <= tol && (cy - y).abs() <= tol).then_some(r)
+            })
+        };
+
+        // 1. Press on empty canvas: the marker appears under the pointer.
+        // The capture request is part of the press, so the button is
+        // still down here - this IS the start of a drag.
+        win::button_down(app.hwnd, px(200.0), px(150.0));
+        let r = marker_at("the marker under the press", px(200.0), px(150.0), 1)?;
+        let (mx, my) = centre(r);
+        win::button_up(app.hwnd, mx, my);
+
+        // 2. Press ON the marker and drag: the marker follows, move by move.
+        win::button_down(app.hwnd, mx, my);
+        win::mouse_move(app.hwnd, px(260.0), px(190.0));
+        marker_at("the marker to follow the pointer", px(260.0), px(190.0), 2)?;
+        // Out of the client area and back: capture keeps the moves coming,
+        // so the marker ends exactly where the pointer is released.
+        let cr = app.client_rect();
+        win::mouse_move(app.hwnd, cr.right + 40, cr.bottom + 40);
+        win::mouse_move(app.hwnd, px(320.0), px(220.0));
+        marker_at("the marker at the drag's end", px(320.0), px(220.0), 1)?;
+        win::button_up(app.hwnd, px(320.0), px(220.0));
+
+        // 3. A move after the release must NOT drag: the marker stays
+        // where the release left it. (The move is fenced, so a marker that
+        // had followed it is a marker at the wrong place.)
+        win::mouse_move(app.hwnd, px(80.0), px(80.0));
+        marker_at(
+            "the marker to stay put after a move with no button down",
+            px(320.0),
+            px(220.0),
+            1,
+        )?;
+
+        // 4. Delete clears it: no gold anywhere in the client area.
+        win::key(app.hwnd, 0x2E); // VK_DELETE
+        wait_for("the marker to be cleared", secs(5), || {
+            let bmp = win::capture(app.hwnd).ok()?;
+            (bmp.colour_bbox(whole, gold, 12).is_none()).then_some(())
+        })?;
+        app.close()?;
+        Ok(())
+    });
+}
+/// `WM_MOUSEWHEEL` is the one mouse message whose position is in SCREEN
+/// coordinates, not client. [PAIN] #55: the floor converts before the app
+/// is asked. This scenario posts the wheel the way Windows does - with
+/// screen coordinates, and the window NOT at the origin - and reads
+/// where the app thought the pointer was, from the marker it places there.
+/// A floor that forgot ScreenToClient puts the marker off by the window's
+/// whole screen offset, and fails here by name.
+#[test]
+#[ignore]
+fn wheel_position_is_client() {
+    support::run(
+        "canvas: the wheel's position arrives in client coordinates",
+        || {
+            let mut app = App::launch(&[])?;
+            let scale = win::dpi(app.hwnd) as f32 / 96.0;
+            let px = |dips: f32| (dips * scale).round() as i32;
+            let gold = win::rgb(LIGHT.marker);
+            let whole = app.client_rect();
+            // Where the client area's (200, 150) is on the SCREEN: the
+            // window is not at the origin (CW_USEDEFAULT), so this is not
+            // the client position, and the difference is the whole test.
+            let origin = win::client_origin(app.hwnd)?;
+            let (sx, sy) = (origin.0 + px(200.0), origin.1 + px(150.0));
+            check!(
+                "the window is not at the screen origin (or this probe is blind)",
+                origin.0 > 0 || origin.1 > 0,
+                "client origin is ({}, {})",
+                origin.0,
+                origin.1
+            );
+            win::wheel(app.hwnd, sx, sy, 120);
+            let r = wait_for("the marker under the wheel", secs(5), || {
+                win::capture(app.hwnd).ok()?.colour_bbox(whole, gold, 12)
+            })?;
+            let (mx, my) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            check!(
+                "the marker is at the wheel's CLIENT position",
+                (mx - px(200.0)).abs() <= 1 && (my - px(150.0)).abs() <= 1,
+                "marker centre ({mx}, {my}), wheel at client ({}, {}) / screen ({sx}, {sy})",
+                px(200.0),
+                px(150.0)
+            );
+            app.close()?;
+            Ok(())
+        },
+    );
+}
 /// The window exists, is titled from state, carries ITS OWN icon on the
 /// class, and a fetch is visible in the title from start to finish.
 ///

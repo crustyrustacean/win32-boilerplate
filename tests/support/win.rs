@@ -6,15 +6,16 @@
 
 #![allow(unsafe_code)]
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
+    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -195,6 +196,62 @@ pub fn click(h: HWND, x: i32, y: i32) {
     post(h, WM_MOUSEMOVE, 0, lp.0);
     post(h, WM_LBUTTONDOWN, 1, lp.0); // MK_LBUTTON
     post(h, WM_LBUTTONUP, 0, lp.0);
+}
+
+/// A left press at client (x, y), physical pixels, without the release.
+/// The start of a drag; pair with `button_up`. Fenced, so the next
+/// step's messages queue strictly after it.
+pub fn button_down(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 0, lp.0);
+    post(h, WM_LBUTTONDOWN, 1, lp.0); // MK_LBUTTON
+    fence(h);
+}
+
+/// A pointer move to client (x, y), physical pixels. The body of a drag.
+pub fn mouse_move(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEMOVE, 1, lp.0); // MK_LBUTTON: dragging
+    fence(h);
+}
+
+/// A left release at client (x, y), physical pixels. The end of a drag.
+pub fn button_up(h: HWND, x: i32, y: i32) {
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_LBUTTONUP, 0, lp.0);
+    fence(h);
+}
+
+/// A wheel notch at SCREEN (x, y), physical pixels - the way Windows
+/// posts it ([PAIN] #55: WM_MOUSEWHEEL's position is screen, not
+/// client). `delta` is Win32's: 120 per notch, positive away from the
+/// user.
+pub fn wheel(h: HWND, x: i32, y: i32, delta: i16) {
+    // Delta in the high word; the low word (modifier keys) is zero.
+    let w = (delta as u16 as usize) << 16;
+    let lp = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+    post(h, WM_MOUSEWHEEL, w, lp.0);
+    fence(h);
+}
+
+/// Where the client area's (0, 0) is on the screen, in physical pixels.
+/// ClientToScreen, so a scenario can turn a client position into the
+/// screen position a wheel message carries.
+pub fn client_origin(h: HWND) -> super::Result<(i32, i32)> {
+    // SAFETY: any HWND; the call fills the POINT or leaves it alone.
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: any HWND; the call fills the POINT or reports failure.
+    unsafe { ClientToScreen(h, &mut p) }
+        .ok()
+        .map_err(|e| super::app::Failure(format!("ClientToScreen: {e}")))?;
+    Ok((p.x, p.y))
+}
+
+/// A key press and release, by virtual-key code. Fenced.
+pub fn key(h: HWND, vk: u32) {
+    post(h, WM_KEYDOWN, vk as usize, 0);
+    post(h, WM_KEYUP, vk as usize, 0);
+    fence(h);
 }
 
 /// A menu command by id.
