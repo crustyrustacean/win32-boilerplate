@@ -24,18 +24,18 @@ call is a person's.
   `Effect::Nothing` is gone, and so is a hidden `InvalidateRect` the floor
   used to do on every fetch. One `InvalidateRect`, under `Repaint`,
   because the app asked.
-- **The input floor** (`0728a89`, `2a24fe2`). `PointerEvent` (down, up,
+- **The input floor** (`0728a89`, `6a8f024`). `PointerEvent` (down, up,
   move, double-click, wheel, capture-lost), `Key`, `Modifiers`,
   `KeyEvent` as data in `app.rs`; `handle_pointer` / `handle_key` /
   `handle_char` with exhaustive matches and no wildcard. The floor's
   half: pure decoders in `airlock.rs` (signed LPARAM words, the wheel's
   `i16` delta, VK to `Key`, `WM_CHAR` with surrogate pairing) and the
   `on_*` helpers that call them. `CS_DBLCLKS` on the class.
-- **Data-driven file filters** (`5497ba8`). `FILE_FILTERS` and
+- **Data-driven file filters** (`3c270f0`). `FILE_FILTERS` and
   `DEFAULT_EXT` live in `app.rs` beside `MENUS`; `dialog.rs`'s
   `encode_filters` builds the double-NUL list, and a NUL in a label is
   a compile-time-reachable `Incident`, never a truncated dialog.
-- **The canvas floor** (`d6faf8c`). The marker is placed by a press,
+- **The canvas floor** (`1ea6828`). The marker is placed by a press,
   dragged (with capture), moved by the wheel, cleared by `Delete` /
   `Backspace`, a drag cancelled by `Escape`. `MARKER_RADIUS` is the one
   definition, read by the renderer, the hit test and the harness. The
@@ -45,10 +45,10 @@ call is a person's.
 
 ### Fixed
 
-- **The marker's outline ate the fill** ([PAIN] #56, `d6faf8c`). D2D
+- **The marker's outline ate the fill** ([PAIN] #56, `1ea6828`). D2D
   centres a stroke on the rect's edge; the outline is now drawn outside
   the fill, on a rect grown by the stroke width.
-- **A harness flake, 1 in 3 under load** (`d6faf8c`). `bbox_of_marker`
+- **A harness flake, 1 in 3 under load** (`1ea6828`). `bbox_of_marker`
   waited for *any* gold, which the marker's previous position satisfied;
   `marker_at` waits for the centre to be where the pointer is, which is
   the claim. 5/5 full runs after.
