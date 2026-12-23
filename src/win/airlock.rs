@@ -50,7 +50,7 @@ use super::menu::Menu;
 use super::message;
 use super::paint;
 use super::theme;
-use crate::app::{self, AppState, Command, Effect};
+use crate::app::{self, AppState, Command, Effect, Point};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -367,7 +367,13 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
     // (negative across monitors); WM_SIZE's are not.
     let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-    let effect = bundle(hwnd).with(|s| app::handle_click(s, x, y));
+    // Pixels -> DIPs at the door. The DPI is copied out of the renderer
+    // through the checked door before the app is asked anything, so no
+    // borrow is alive across the two `with` calls.
+    let dpi = bundle(hwnd)
+        .with_bundle(|b| b.renderer.dpi(hwnd))
+        .unwrap_or((96.0, 96.0));
+    let effect = bundle(hwnd).with(|s| app::handle_click(s, px_to_dip(x, y, dpi)));
     act(hwnd, effect.unwrap_or(Effect::Nothing));
 }
 
@@ -754,6 +760,21 @@ fn nonzero(size: D2D_SIZE_U) -> Option<D2D_SIZE_U> {
     (size.width > 0 && size.height > 0).then_some(size)
 }
 
+/// A client-area position in pixels -> the same position in DIPs.
+///
+/// The ONE place a pointer position changes units. Win32 reports
+/// physical pixels (`WM_LBUTTONDOWN` and friends); the app reasons in
+/// DIPs and so does the renderer, so the conversion happens here, at the
+/// door, and nothing above it ever learns the monitor's scale. Pure: the
+/// caller supplies the DPI (`renderer.dpi(hwnd)`), so this is testable
+/// with no window.
+fn px_to_dip(x: i32, y: i32, dpi: (f32, f32)) -> Point {
+    Point {
+        x: x as f32 * 96.0 / dpi.0,
+        y: y as f32 * 96.0 / dpi.1,
+    }
+}
+
 /// Acts on an effect, then brings the window's title back in line with
 /// the state. Every dispatch arm goes through here, so the title (the
 /// document, dirty, busy - what the taskbar and Alt+Tab show) can never
@@ -811,6 +832,36 @@ fn execute(hwnd: HWND, effect: Effect) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    // The pixel -> DIP conversion: Win32 reports physical pixels, the
+    // app reasons in DIPs (1/96 inch), and this is the one place the
+    // two meet for a pointer position.
+
+    #[test]
+    fn px_to_dip_at_96_dpi_is_identity() {
+        let p = px_to_dip(200, 150, (96.0, 96.0));
+        assert_eq!(p, Point { x: 200.0, y: 150.0 });
+    }
+
+    #[test]
+    fn px_to_dip_at_144_dpi_divides_by_the_scale() {
+        // 150%: 300 physical px is 200 DIPs.
+        let p = px_to_dip(300, 225, (144.0, 144.0));
+        assert_eq!(p, Point { x: 200.0, y: 150.0 });
+    }
+
+    #[test]
+    fn px_to_dip_keeps_negative_coordinates_signed() {
+        // Across monitors, left of the origin: -144 px at 144 dpi is -96 DIPs.
+        let p = px_to_dip(-144, -288, (144.0, 144.0));
+        assert_eq!(
+            p,
+            Point {
+                x: -96.0,
+                y: -192.0
+            }
+        );
+    }
 
     // The WM_COPYDATA decoder: untrusted bytes in, a path or nothing out.
     // The pointer checks live in `copydata_path` and cannot be tested

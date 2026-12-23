@@ -92,7 +92,9 @@ fn color(c: Rgba) -> D2D1_COLOR_F {
 pub(super) struct Frame {
     /// Wide string: DirectWrite layouts take UTF-16.
     header_text: Vec<u16>,
-    last_click: Option<(i32, i32)>,
+    /// The click marker's centre, in client-area DIPs - the app's own
+    /// coordinate space, already converted at the airlock.
+    last_click: Option<app::Point>,
     /// The document's text, laid out below the header.
     doc_text: Vec<u16>,
     /// The status bar's panes, left to right; each is its own layout.
@@ -483,8 +485,10 @@ impl D2dRenderer {
             // the click happened on any DPI. [PAIN] #36: `+ HEADER_HEIGHT`
             // used to be added here as if the coordinates were window-
             // relative; the marker drew 60 DIPs below every click.
-            if let Some((x, y)) = frame.last_click {
-                let (x, y, r) = (x as f32 * scale, y as f32 * scale, MARKER_RADIUS);
+            // The position is already in DIPs (the airlock converted), so
+            // there is nothing to rescale here.
+            if let Some(pos) = frame.last_click {
+                let (x, y, r) = (pos.x, pos.y, MARKER_RADIUS);
                 target.rt.FillRectangle(
                     &D2D_RECT_F {
                         left: x - r,

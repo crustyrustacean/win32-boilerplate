@@ -15,7 +15,7 @@
 // - [`theme_for`]    pure: pick the palette for a ThemeChoice
 // - [`wants_dark_chrome`]  pure: does this palette call for dark chrome?
 // - [`handle_resize`]  the window was resized (pixels)
-// - [`handle_click`]   the user clicked (client pixels)
+// - [`handle_click`]   the user clicked (client-area DIPs, a `Point`)
 // - [`title_text`], [`header_text`], [`status_text`]    the window title, the header strip, the status bar
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
@@ -208,6 +208,22 @@ pub fn command(id: u16) -> Option<Command> {
     // subtraction that cannot underflow is the clearer contract.
     let index = (id as usize).checked_sub(1)?;
     menu_items().nth(index).map(|item| item.command)
+}
+
+/// A position in the window's client area, in DIPs (1/96 inch): the
+/// coordinate space the app reasons in and the renderer draws in.
+///
+/// The floor hands these over already converted from the pixels Win32
+/// reports (`WM_LBUTTONDOWN` and friends), so a rule about WHERE
+/// something is - a hit-test, a drag, a double-click - never learns
+/// about the monitor's scale. Not `Eq`: `f32` is not, and a position
+/// that compared equal to itself would be a lie about NaN.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    /// Right from the client area's left edge.
+    pub x: f32,
+    /// Down from the client area's top edge.
+    pub y: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -570,12 +586,14 @@ pub fn wants_dark_chrome(theme: Theme) -> bool {
 /// The window is a pure function of this: `WM_PAINT` renders from it and
 /// nothing else, and no handler ever draws in response to input - handlers
 /// mutate this and return an [`Effect`].
-#[derive(Debug, PartialEq, Eq)]
+///
+/// Not `Eq`: it holds a [`Point`], whose `f32` coordinates are not.
+#[derive(Debug, PartialEq)]
 pub struct AppState {
     /// Clicks so far.
     pub clicks: u32,
-    /// Last click, in client pixels. `None` until the first.
-    pub last_click: Option<(i32, i32)>,
+    /// Last click, in client-area DIPs. `None` until the first.
+    pub last_click: Option<Point>,
     /// Client size in pixels, kept current on resize.
     pub size: (u32, u32),
     /// The palette the window is drawn with. Set at startup from the
@@ -664,15 +682,15 @@ pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effect {
     Effect::Nothing
 }
 
-/// The user clicked at (`x`, `y`), in client pixels, negative across
-/// monitors.
+/// The user clicked at `pos`, in client-area DIPs (the floor converted
+/// from the pixels Win32 reported, so this never sees the monitor's scale).
 ///
 /// Counts the click, remembers where, and asks for a repaint - the window
 /// is a pure function of [`AppState`], so the marker appears on the next
 /// `WM_PAINT`, not during this call.
-pub fn handle_click(s: &mut AppState, x: i32, y: i32) -> Effect {
+pub fn handle_click(s: &mut AppState, pos: Point) -> Effect {
     s.clicks += 1;
-    s.last_click = Some((x, y));
+    s.last_click = Some(pos);
     Effect::Repaint
 }
 
@@ -897,10 +915,11 @@ mod tests {
     #[test]
     fn a_click_is_counted_and_remembered() {
         let mut s = AppState::default();
-        assert_eq!(handle_click(&mut s, 10, 20), Effect::Repaint);
-        assert_eq!(handle_click(&mut s, 30, 40), Effect::Repaint);
+        let p = |x, y| Point { x, y };
+        assert_eq!(handle_click(&mut s, p(10.0, 20.0)), Effect::Repaint);
+        assert_eq!(handle_click(&mut s, p(30.0, 40.0)), Effect::Repaint);
         assert_eq!(s.clicks, 2);
-        assert_eq!(s.last_click, Some((30, 40)));
+        assert_eq!(s.last_click, Some(p(30.0, 40.0)));
     }
 
     #[test]
@@ -958,7 +977,7 @@ c"
         // APP_NAME is the crate's, so this is true for every app copied
         // from this one - the test must not spell the name.
         assert_eq!(header_text(&s), format!("{APP_NAME} \u{2014} clicks: 0"));
-        handle_click(&mut s, 0, 0);
+        handle_click(&mut s, Point { x: 0.0, y: 0.0 });
         assert_eq!(header_text(&s), format!("{APP_NAME} \u{2014} clicks: 1"));
     }
 
