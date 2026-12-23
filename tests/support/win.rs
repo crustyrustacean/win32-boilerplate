@@ -435,13 +435,15 @@ pub fn capture_screen(h: HWND) -> super::app::Result<Bitmap> {
     }
 }
 
-/// `PrintWindow` the whole window, keep the client area. `PW_RENDERFULLCONTENT`
+/// `PrintWindow` the whole window, frame and all: the one place the
+/// harness asks the compositor for pixels. [`capture`] crops it.
+/// `PW_RENDERFULLCONTENT`
 /// is the compositor's view: D2D content included, colours exact (a screen
 /// copy goes through the compositor and shifts them).
-pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
+fn print_window(h: HWND) -> super::app::Result<Bitmap> {
     use windows::Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+        BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
     // [PAIN] #53: PrintWindow is filed under Storage::Xps in the windows
@@ -457,14 +459,9 @@ pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
     // SAFETY: every handle below is checked; every object is deleted on
     // every path, including the error ones.
     unsafe {
-        let cr = client_rect(h);
-        let (w, hgt) = (width(cr), height(cr));
-        let mut pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
-        let _ = ClientToScreen(h, &mut pt);
         let mut wr = RECT::default();
         let _ = GetWindowRect(h, &mut wr);
         let (fw, fh) = (width(wr), height(wr));
-        let (ox, oy) = (pt.x - wr.left, pt.y - wr.top);
 
         let hdc = GetDC(Some(h));
         let mdc = CreateCompatibleDC(Some(hdc));
@@ -501,18 +498,56 @@ pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
         if lines == 0 {
             return Err(Failure("GetDIBits returned no lines".into()));
         }
-        let mut px = Vec::with_capacity((w * hgt * 4) as usize);
-        for y in 0..hgt {
-            let src = ((oy + y) * fw + ox) as usize * 4;
-            if src + (w as usize) * 4 > full.len() {
-                return Err(Failure(
-                    "client area lies outside the captured window".into(),
-                ));
-            }
-            px.extend_from_slice(&full[src..src + (w as usize) * 4]);
-        }
-        Ok(Bitmap { w, h: hgt, px })
+        Ok(Bitmap {
+            w: fw,
+            h: fh,
+            px: full,
+        })
     }
+}
+
+/// `PrintWindow` the whole window, frame and all - the title bar, the
+/// menu, the client area. For the day a picture of the app is wanted
+/// (the README's shot, `docs/window.png`); a scenario asserts on the
+/// client area, so it uses [`capture`], which crops this. Re-shoot
+/// from a scratch scenario: launch on a file, place the marker,
+/// `capture_window(hwnd)?.save(path)`, then `magick path.bmp
+/// docs/window.png`. Not a scenario because nothing asserts on a
+/// picture's look - a person looks at it.
+#[allow(dead_code)] // the README's shot; see the doc comment
+pub fn capture_window(h: HWND) -> super::app::Result<Bitmap> {
+    print_window(h)
+}
+
+/// The client area of a [`capture_window`], cropped: what a scenario
+/// asserts on. The frame is chrome the OS draws, not the app's.
+pub fn capture(h: HWND) -> super::app::Result<Bitmap> {
+    use super::app::Failure;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let full = print_window(h)?;
+    let cr = client_rect(h);
+    let (w, hgt) = (width(cr), height(cr));
+    // SAFETY: two read-only geometry queries on a window the caller
+    // owns; neither touches memory beyond the out-parameters.
+    let (ox, oy) = unsafe {
+        let mut pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(h, &mut pt);
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(h, &mut wr);
+        (pt.x - wr.left, pt.y - wr.top)
+    };
+    let fw = full.w;
+    let mut px = Vec::with_capacity((w * hgt * 4) as usize);
+    for y in 0..hgt {
+        let src = ((oy + y) * fw + ox) as usize * 4;
+        if src + (w as usize) * 4 > full.px.len() {
+            return Err(Failure(
+                "client area lies outside the captured window".into(),
+            ));
+        }
+        px.extend_from_slice(&full.px[src..src + (w as usize) * 4]);
+    }
+    Ok(Bitmap { w, h: hgt, px })
 }
 
 /// The shortcut hint as the floor spells it in a menu row: modifiers in

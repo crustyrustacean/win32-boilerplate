@@ -172,7 +172,7 @@ scenarios, release size in KiB.
 | `tests/e2e.rs`, `tests/support/` | **The window harness** - fourteen `#[ignore]`d scenarios that drive `target/release`: title, dialogs, single instance, idle, the menu read back, the theme flip, the strips' pixels, the canvas (drag, wheel). `support/` is one `App` per scenario, killed on drop. Run: `cargo test --test e2e -- --ignored --nocapture`. |
 | `tools/gate.ps1`, `.githooks/pre-push` | Sound, defined. One script, run by hand and by the hook. |
 | `tools/icopack/`, `tools/render-icon.sh` | The icon pipeline: a placeholder `.ico`, rebuilt from `res/`. |
-| `build.rs` | Stamps the icon and VERSIONINFO into the exe. |
+| `build.rs` | Stamps the icon into the exe (`res/app.rc` via `embed-resource`). There is NO VERSIONINFO: the exe has no `ProductVersion`, and `CARGO_PKG_VERSION` reaches the About box, not the file. |
 | `README.md` | The picture. The `[PAIN]` table is the development material that lives here; it is the tour. |
 | `CHANGELOG.md` | Keep a Changelog. Versions follow the tag. |
 | `.plans/` | Session plans, untracked (`.gitignore`) - so nothing in the tracked docs may be the only pointer to them. |

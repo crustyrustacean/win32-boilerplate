@@ -5,12 +5,15 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-23
 
-The canvas floor: the body of the window is now a 2D surface with a
-real input path, and every step was proven on the window. Four
-`[PAIN]`s on the way (#53-#56, the README's table). Not released - the
-call is a person's.
+The canvas floor. The body of the window is now a 2D surface with a
+real input path - pointer, capture, wheel, keys, UTF-16 - and every
+step was proven on the window. Four `[PAIN]`s on the way (#53-#56,
+the README's table). **For a copied app: `Effect::Nothing` is gone.**
+A handler that returned it returns `Effects::none()`; one that
+returned a single `Effect` returns `Effects` (see `handle_fetch` for
+the shape). Everything else is additive.
 
 ### Added
 
@@ -68,10 +71,16 @@ call is a person's.
 
 - **Capture cannot be proven by a posted message.** `PostMessage`
   bypasses it, so the out-and-back drag passes with `Capture(true)`
-  removed; the unit test owns the claim and the real pointer is a
-  try-by-hand.
-- **`CaptureLost` mid-drag, a real surrogate pair, a real double-click**:
-  decoded and wired, owned by unit tests, not seen on the window.
+  removed. The unit test owns the claim; and it WAS seen by hand
+  before this release, with a real pointer (`GetGUIThreadInfo`: no
+  capture before the press, the window's after, held while the
+  pointer was outside the window, released after) - but a hand is not
+  a harness, and the next change to the press arm has only the unit
+  test to catch it.
+- **`CaptureLost` mid-drag, a typed surrogate pair, a real
+  double-click**: decoded and wired, owned by unit tests, not seen on
+  the window. `DoubleClick` is wired and inert by design.
+
 ## [1.2.1] - 2026-12-22
 
 Internal maintainability pass on the airlock's message router, driven by
@@ -297,3 +306,8 @@ this repo documents were living in prose, not in the compiler.
 - `shot.png` is `docs/window.png`, and the README shows the window.
 
 [1.0.1]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.0.0...v1.0.1
+[1.1.0]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.0.1...v1.1.0
+[1.1.1]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.1.0...v1.1.1
+[1.2.0]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.1.1...v1.2.0
+[1.2.1]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.2.0...v1.2.1
+[1.3.0]: https://github.com/crustyrustacean/win32-boilerplate/compare/v1.2.1...v1.3.0

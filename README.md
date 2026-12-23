@@ -15,7 +15,7 @@ and a **tour**: every line that bit while writing it has a short comment,
 and every Win32 surprise has a number ([PAIN] #1-#56).
 [CHANGELOG.md](CHANGELOG.md) has the release notes.
 
-![The window: a header, the document, a status bar](docs/window.png)
+![The window: the header strip, the document, the draggable marker on the canvas, the status bar](docs/window.png)
 
 ```
 cargo run --release                 # opens the window; try the File menu
