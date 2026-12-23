@@ -29,16 +29,20 @@
 // reference into the state held across such a call would be aliased; hence
 // rule 2 above.
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::HSTRING;
 
@@ -51,7 +55,10 @@ use super::menu::Menu;
 use super::message;
 use super::paint;
 use super::theme;
-use crate::app::{self, AppState, Command, Effect, Effects, Point};
+use crate::app::{
+    self, AppState, Command, Effect, Effects, Key, KeyEvent, Modifiers, MouseButton, Point,
+    PointerEvent,
+};
 
 /// What one window owns: the app state and the renderer that draws it.
 ///
@@ -67,6 +74,10 @@ pub(super) struct WindowBundle {
     /// app has no use for this - it is a fact about bytes, not meaning -
     /// so it lives here, beside the renderer, and not in `AppState`.
     pub file_layout: file::Layout,
+    /// The high half of a UTF-16 surrogate pair, held between one WM_CHAR
+    /// and the next until the low half arrives ([`decode_char`]). A fact
+    /// about encoding, not about meaning - so it is the floor's.
+    pub pending_surrogate: Option<u16>,
 }
 
 /// The bundle pointer parked in the window, recovered per message.
@@ -208,8 +219,27 @@ unsafe fn dispatch(
             unsafe { on_dpi_changed(hwnd, wparam, lparam) };
             Ok(LRESULT(0))
         }
-        WM_LBUTTONDOWN => {
-            on_lbutton_down(hwnd, lparam);
+        // The mouse: one helper, every message. Each returns 0 (handled).
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEMOVE => {
+            on_pointer(hwnd, msg, lparam);
+            Ok(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            on_wheel(hwnd, wparam, lparam);
+            Ok(LRESULT(0))
+        }
+        // The system took capture back; tell the app, so a drag ends.
+        WM_CAPTURECHANGED => {
+            on_capture_lost(hwnd);
+            Ok(LRESULT(0))
+        }
+        WM_KEYDOWN => {
+            on_key(hwnd, wparam, lparam);
+            Ok(LRESULT(0))
+        }
+        WM_CHAR => {
+            on_char(hwnd, wparam);
             Ok(LRESULT(0))
         }
         WM_SETTINGCHANGE => {
@@ -362,20 +392,141 @@ unsafe fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
-/// `WM_LBUTTONDOWN`: record the click and request a repaint.
-fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
-    // [PAIN] #3: decode lparam by hand. Coordinates are signed 16-bit
-    // (negative across monitors); WM_SIZE's are not.
-    let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
-    let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+/// Down, Up or DoubleClick: the three things a button can do, before the
+/// button is known.
+#[derive(Debug, Clone, Copy)]
+enum Press {
+    Down,
+    Up,
+    DoubleClick,
+}
+
+/// A mouse message's button, and whether it is a press, a release, or the
+/// second press of a double-click. `None` for a message that is not a
+/// button message - the caller decides what Move and Wheel are.
+fn button_message(msg: u32) -> Option<(Press, MouseButton)> {
+    Some(match msg {
+        WM_LBUTTONDOWN => (Press::Down, MouseButton::Left),
+        WM_LBUTTONUP => (Press::Up, MouseButton::Left),
+        WM_LBUTTONDBLCLK => (Press::DoubleClick, MouseButton::Left),
+        WM_RBUTTONDOWN => (Press::Down, MouseButton::Right),
+        WM_RBUTTONUP => (Press::Up, MouseButton::Right),
+        WM_RBUTTONDBLCLK => (Press::DoubleClick, MouseButton::Right),
+        WM_MBUTTONDOWN => (Press::Down, MouseButton::Middle),
+        WM_MBUTTONUP => (Press::Up, MouseButton::Middle),
+        WM_MBUTTONDBLCLK => (Press::DoubleClick, MouseButton::Middle),
+        _ => return None,
+    })
+}
+
+/// The mouse, in the app's vocabulary. Every mouse message funnels here:
+/// the position is decoded from LPARAM, converted to DIPs at the door,
+/// and the app is asked with a value it can reason about. Coordinates
+/// are signed 16-bit (negative across monitors, or during a captured
+/// drag); WM_SIZE's are not ([PAIN] #3).
+fn on_pointer(hwnd: HWND, msg: u32, lparam: LPARAM) {
+    let (x, y) = signed_i16_pair(lparam.0);
+    let modifiers = modifiers_now();
     // Pixels -> DIPs at the door. The DPI is copied out of the renderer
     // through the checked door before the app is asked anything, so no
     // borrow is alive across the two `with` calls.
     let dpi = bundle(hwnd)
         .with_bundle(|b| b.renderer.dpi(hwnd))
         .unwrap_or((96.0, 96.0));
-    let effect = bundle(hwnd).with(|s| app::handle_click(s, px_to_dip(x, y, dpi)));
-    act(hwnd, effect.unwrap_or_else(Effects::none));
+    let pos = px_to_dip(x, y, dpi);
+    let event = match button_message(msg) {
+        Some((Press::Down, button)) => PointerEvent::Down {
+            pos,
+            button,
+            modifiers,
+        },
+        Some((Press::Up, button)) => PointerEvent::Up {
+            pos,
+            button,
+            modifiers,
+        },
+        Some((Press::DoubleClick, button)) => PointerEvent::DoubleClick {
+            pos,
+            button,
+            modifiers,
+        },
+        None => match msg {
+            WM_MOUSEMOVE => PointerEvent::Move { pos, modifiers },
+            _ => return, // not a mouse message; nothing to say
+        },
+    };
+    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, event));
+    act(hwnd, effects.unwrap_or_else(Effects::none));
+}
+/// `WM_MOUSEWHEEL`: the delta from WPARAM, the position from LPARAM -
+/// and the position is in SCREEN coordinates, unlike every other mouse
+/// message. [PAIN] #55: the wheel's LPARAM is the pointer's screen
+/// position, not its client position, so it must go through
+/// ScreenToClient before px_to_dip, or a window that is not at the
+/// origin scrolls as if the pointer were somewhere else entirely.
+fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let (x, y) = signed_i16_pair(lparam.0);
+    let mut screen = POINT { x, y };
+    // SAFETY: hwnd is the window this message was delivered to, so it is
+    // valid for this call; `screen` is a live, writable POINT.
+    let _ = unsafe { ScreenToClient(hwnd, &mut screen) };
+    let dpi = bundle(hwnd)
+        .with_bundle(|b| b.renderer.dpi(hwnd))
+        .unwrap_or((96.0, 96.0));
+    let event = PointerEvent::Wheel {
+        pos: px_to_dip(screen.x, screen.y, dpi),
+        delta: wheel_delta(wparam.0),
+        modifiers: modifiers_now(),
+    };
+    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, event));
+    act(hwnd, effects.unwrap_or_else(Effects::none));
+}
+/// `WM_CAPTURECHANGED`: the window lost mouse capture without an Up.
+/// The app decides what that means (a drag in progress should end).
+fn on_capture_lost(hwnd: HWND) {
+    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, PointerEvent::CaptureLost));
+    act(hwnd, effects.unwrap_or_else(Effects::none));
+}
+
+/// Which modifier keys are down right now, read from the keyboard state
+/// rather than tracked from key messages: Shift pressed before this
+/// window had focus still counts.
+fn modifiers_now() -> Modifiers {
+    // SAFETY: GetKeyState has no preconditions; it reads thread-local
+    // state that is valid on the window's thread, which this is.
+    let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
+    Modifiers {
+        ctrl: down(VK_CONTROL.0),
+        shift: down(VK_SHIFT.0),
+        alt: down(VK_MENU.0),
+    }
+}
+
+/// `WM_KEYDOWN`: a key, its modifiers, and whether it is auto-repeat.
+/// Everything that is not a named key is `Key::Other(vk)`, for an app
+/// that wants a shortcut table.
+fn on_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let event = KeyEvent {
+        key: vk_to_key(wparam.0 as u16),
+        modifiers: modifiers_now(),
+        repeat: is_repeat(lparam.0),
+    };
+    let effects = bundle(hwnd).with(|s| app::handle_key(s, event));
+    act(hwnd, effects.unwrap_or_else(Effects::none));
+}
+
+/// `WM_CHAR`: one UTF-16 unit at a time, decoded - control characters
+/// are not text, and a surrogate pair spans two messages.
+fn on_char(hwnd: HWND, wparam: WPARAM) {
+    let effects = bundle(hwnd).with_bundle(|b| {
+        // Disjoint fields of the one bundle: the floor's pending half,
+        // and the app's state.
+        match decode_char(wparam.0 as u16, &mut b.pending_surrogate) {
+            Some(ch) => app::handle_char(&mut b.state, ch),
+            None => Effects::none(),
+        }
+    });
+    act(hwnd, effects.unwrap_or_else(Effects::none));
 }
 
 /// `WM_SETTINGCHANGE`: a system setting changed. lParam masquerades as a
@@ -854,13 +1005,175 @@ fn execute_one(hwnd: HWND, effect: Effect) {
     }
 }
 
+/// The two 16-bit words of a mouse message's LPARAM, as client
+/// pixels. Signed: during a captured drag the pointer can be left of or
+/// above the client area's origin, and the words are i16.
+fn signed_i16_pair(lparam: isize) -> (i32, i32) {
+    let words = (lparam as u32).to_le_bytes();
+    let x = i16::from_le_bytes([words[0], words[1]]);
+    let y = i16::from_le_bytes([words[2], words[3]]);
+    (x as i32, y as i32)
+}
+
+/// WM_MOUSEWHEEL's delta: the HIGH word of WPARAM, as i16 - +120 is a
+/// notch away from the user, -120 toward.
+fn wheel_delta(wparam: usize) -> i16 {
+    ((wparam >> 16) & 0xFFFF) as i16
+}
+/// A virtual-key code to the app's [`Key`]. Navigation and editing keys
+/// by name; every other key (letters, digits, F-keys, modifiers) as
+/// Other(vk), for an app that wants a shortcut table.
+fn vk_to_key(vk: u16) -> Key {
+    use windows::Win32::UI::Input::KeyboardAndMouse as vk;
+    const NAMED: [(u16, Key); 12] = [
+        (vk::VK_ESCAPE.0, Key::Escape),
+        (vk::VK_RETURN.0, Key::Enter),
+        (vk::VK_BACK.0, Key::Backspace),
+        (vk::VK_DELETE.0, Key::Delete),
+        (vk::VK_TAB.0, Key::Tab),
+        (vk::VK_LEFT.0, Key::Left),
+        (vk::VK_RIGHT.0, Key::Right),
+        (vk::VK_UP.0, Key::Up),
+        (vk::VK_DOWN.0, Key::Down),
+        (vk::VK_HOME.0, Key::Home),
+        (vk::VK_END.0, Key::End),
+        (vk::VK_SPACE.0, Key::Space),
+    ];
+    NAMED
+        .iter()
+        .find(|(code, _)| *code == vk)
+        .map_or(Key::Other(vk), |(_, key)| *key)
+}
+/// Bit 30 of WM_KEYDOWN's LPARAM: set when this is the auto-repeat of a
+/// held key rather than the first press.
+fn is_repeat(lparam: isize) -> bool {
+    (lparam as u32) & (1 << 30) != 0
+}
+/// One WM_CHAR unit, decoded. The starter's whole text-input policy:
+/// control characters are not text (Esc, Backspace and Tab want
+/// [`app::handle_key`]), and a character outside the BMP arrives as a
+/// surrogate pair across two messages, so the first unit is held in
+/// `pending` until the second completes it. An orphaned half is
+/// dropped rather than passed on as garbage.
+fn decode_char(unit: u16, pending: &mut Option<u16>) -> Option<char> {
+    // A held high surrogate, now completed by a low one: the pair.
+    if let Some(high) = pending.take()
+        && (0xDC00..=0xDFFF).contains(&unit)
+    {
+        let high_part = u32::from(high - 0xD800) << 10;
+        let code = 0x1_0000 + high_part + u32::from(unit - 0xDC00);
+        return char::from_u32(code);
+    }
+    // A held high surrogate with no low to follow: dropped above, and
+    // this unit is judged on its own, below.
+    match unit {
+        // A high surrogate: hold it for the next unit.
+        0xD800..=0xDBFF => {
+            *pending = Some(unit);
+            None
+        }
+        // A lone low surrogate, or a control character: not text.
+        0xDC00..=0xDFFF | 0..=0x1F | 0x7F => None,
+        _ => char::from_u32(unit as u32),
+    }
+}
 #[cfg(test)]
 // Tests unwrap: that is what tests are for.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
-    // The pixel -> DIP conversion: Win32 reports physical pixels, the
+    // --- the decoders: Win32's packed words, made into the app's types ----
+    //
+    // Each is pure - bits in, a Point, a Key or a char out - so each is
+    // tested here with the bits written out, which is also the only way
+    // to see what Win32 actually packs.
+
+    /// WM_*BUTTON*/MOUSEMOVE pack the client pixel as two unsigned
+    /// 16-bit words, but a client coordinate CAN be negative (the
+    /// pointer is over the window, left of its client area's origin
+    /// during a captured drag). The words are i16, not u16.
+    #[test]
+    fn a_lparam_is_two_signed_words() {
+        assert_eq!(signed_i16_pair(0xFFFF_FFFF), (-1, -1));
+        assert_eq!(signed_i16_pair(0x0001_FFFF), (-1, 1));
+        assert_eq!(signed_i16_pair(0x0140_00F0), (240, 320));
+    }
+    /// WM_MOUSEWHEEL's delta is the HIGH word of WPARAM, signed: +120 is
+    /// a notch away from the user, -120 is a notch toward.
+    #[test]
+    fn the_wheel_delta_is_the_high_word_signed() {
+        assert_eq!(wheel_delta(0x0078_0000), 120);
+        assert_eq!(wheel_delta(0xFF88_0000), -120);
+    }
+
+    /// A navigation or editing key comes back by name; anything else is
+    /// the app's to interpret, as Other(vk).
+    #[test]
+    fn virtual_keys_map_to_named_keys_or_other() {
+        assert_eq!(vk_to_key(0x1B), Key::Escape);
+        assert_eq!(vk_to_key(0x0D), Key::Enter);
+        assert_eq!(vk_to_key(0x2E), Key::Delete);
+        assert_eq!(vk_to_key(0x25), Key::Left);
+        assert_eq!(vk_to_key(0x41), Key::Other(0x41));
+    }
+
+    /// Bit 30 of WM_KEYDOWN's LPARAM is set when this is the auto-repeat
+    /// of a held key, not the first press.
+    #[test]
+    fn bit_30_says_repeat() {
+        assert!(!is_repeat(0));
+        assert!(is_repeat(1 << 30));
+    }
+    /// WM_CHAR delivers one UTF-16 code unit at a time. A character in
+    /// the Basic Multilingual Plane is one unit: straight through.
+    #[test]
+    fn a_bmp_char_decodes_to_itself() {
+        let mut pending = None;
+        assert_eq!(decode_char(0x0061, &mut pending), Some('a'));
+        assert_eq!(decode_char(0x00E9, &mut pending), Some('é'));
+        assert_eq!(pending, None);
+    }
+
+    /// Control characters arrive as WM_CHAR too (Esc is 0x1B, Backspace
+    /// is 0x08) and are NOT text: an app that wants them wants
+    /// handle_key. Filtered here, before the app ever sees them.
+    #[test]
+    fn control_chars_are_not_text() {
+        let mut pending = None;
+        for unit in [0x1B, 0x08, 0x09, 0x0A, 0x7F] {
+            assert_eq!(decode_char(unit, &mut pending), None, "{unit:#04x}");
+        }
+    }
+    /// A character outside the BMP (an emoji, most of CJK's rarer
+    /// ideographs) is a SURROGATE PAIR: a high unit then a low one, in
+    /// two WM_CHAR messages. The first is held; the second completes it.
+    #[test]
+    fn a_surrogate_pair_is_joined_into_one_char() {
+        let mut pending = None;
+        // U+1F600 GRINNING FACE = D83D DE00
+        assert_eq!(decode_char(0xD83D, &mut pending), None);
+        assert_eq!(pending, Some(0xD83D));
+        assert_eq!(decode_char(0xDE00, &mut pending), Some('\u{1F600}'));
+        assert_eq!(pending, None);
+    }
+
+    /// A high surrogate with no low to follow is dropped, and does not
+    /// swallow the character that came after it.
+    #[test]
+    fn an_orphan_high_surrogate_is_dropped() {
+        let mut pending = Some(0xD83D);
+        assert_eq!(decode_char(0x0061, &mut pending), Some('a'));
+        assert_eq!(pending, None);
+    }
+
+    /// A low surrogate that arrives alone has nothing to join.
+    #[test]
+    fn a_lone_low_surrogate_is_dropped() {
+        let mut pending = None;
+        assert_eq!(decode_char(0xDE00, &mut pending), None);
+        assert_eq!(pending, None);
+    } // The pixel -> DIP conversion: Win32 reports physical pixels, the
     // app reasons in DIPs (1/96 inch), and this is the one place the
     // two meet for a pointer position.
 

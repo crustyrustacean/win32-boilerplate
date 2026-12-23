@@ -39,10 +39,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DispatchMessageW, GetMessageW,
-    IDC_ARROW, LoadCursorW, MSG, RegisterClassExW, SW_SHOW, ShowWindow, TranslateAcceleratorW,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASS_STYLES, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DispatchMessageW,
+    GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassExW, SW_SHOW, ShowWindow,
+    TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASS_STYLES,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
@@ -149,8 +149,10 @@ pub fn run(
         // once per process.
         let wcex = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            // Repaint the whole window on any resize.
-            style: WNDCLASS_STYLES(CS_HREDRAW.0 | CS_VREDRAW.0),
+            // Repaint the whole window on any resize; and a second press
+            // within the double-click time is WM_*DBLCLK, not two Downs
+            // (the system needs CS_DBLCLKS to say so).
+            style: WNDCLASS_STYLES(CS_HREDRAW.0 | CS_VREDRAW.0 | CS_DBLCLKS.0),
             lpfnWndProc: Some(airlock::wndproc),
             hInstance: hinstance.into(),
             // [PAIN] #9: a resource ID (IDC_ARROW is a MAKEINTRESOURCE) that
@@ -186,6 +188,7 @@ pub fn run(
             renderer,
             menu,
             file_layout: Default::default(),
+            pending_surrogate: None,
         }));
         // From here the raw pointer is the window's: WM_NCCREATE parks it
         // and WM_NCDESTROY frees it. If creation fails BEFORE WM_NCCREATE,
