@@ -833,8 +833,9 @@ pub enum Effect {
 ///
 /// There is no `Nothing` variant any more - "do nothing" is the empty
 /// list - so the floor has no arm it can forget to handle, and a handler
-/// that wants a repaint AND some work says both. ([PAIN] hiding an
-/// `InvalidateRect` inside the floor's `Fetch` arm was the smell.)
+/// that wants a repaint AND some work says both. The smell this
+/// removed: an `InvalidateRect` hiding inside the floor's `Fetch` arm,
+/// which no test could see and no reader expected.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Effects(Vec<Effect>);
 
@@ -989,6 +990,14 @@ fn hit(m: Point, p: Point) -> bool {
 ///
 /// The placement half of a press; [`handle_pointer`] decides when a
 /// press is a placement and when it is the start of a drag.
+///
+/// Public, and kept public on purpose: it is the one entry point a
+/// copied app can call from somewhere that is not a mouse press - a
+/// "centre on selection" command, a jump-to-line, a test - without
+/// re-deriving the three things a placement must do (count, remember,
+/// ask for the repaint). It does NOT take capture: that belongs to the
+/// press, so a caller that wants the marker to follow the pointer
+/// after this must say `Capture(true)` itself.
 pub fn handle_click(s: &mut AppState, pos: Point) -> Effects {
     s.clicks += 1;
     s.last_click = Some(pos);
