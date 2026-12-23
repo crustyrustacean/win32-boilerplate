@@ -844,3 +844,61 @@ pub fn process_cpu_ms(pid: u32) -> super::app::Result<f64> {
         Ok(to_ms(kernel) + to_ms(user))
     }
 }
+
+/// What a canvas scenario needs to make a claim about the marker: the
+/// app, the DPI scale, the gold it is drawn in, and the client area to
+/// look in - derived once, so two scenarios cannot derive them
+/// differently. Every method waits for a CONDITION; none sleeps.
+pub struct Canvas<'a> {
+    app: &'a super::app::App,
+    /// Physical pixels per DIP, at the window's current DPI.
+    pub scale: f32,
+    gold: (u8, u8, u8),
+    whole: RECT,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(app: &'a super::app::App) -> Canvas<'a> {
+        Self {
+            app,
+            scale: dpi(app.hwnd()) as f32 / 96.0,
+            gold: rgb(win32_boilerplate::app::LIGHT.marker),
+            whole: app.client_rect(),
+        }
+    }
+
+    /// A DIP measurement in physical pixels, rounded: where a DIP
+    /// coordinate (200, 150) lands on this window at this DPI.
+    pub fn px(&self, dips: f32) -> i32 {
+        (dips * self.scale).round() as i32
+    }
+
+    /// The centre of a captured bounding box, in client pixels.
+    pub fn centre(r: RECT) -> (i32, i32) {
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    }
+
+    /// Waits until the marker's CENTRE is within `tol` px of (x, y)
+    /// and returns its bounding box. Not merely until some gold
+    /// exists: the marker's PREVIOUS position already satisfies that,
+    /// so a wait for "gold" is a wait that never waits. The wait is
+    /// the claim, and a timeout names what it was waiting for.
+    pub fn marker_at(&self, what: &str, x: i32, y: i32, tol: i32) -> super::app::Result<RECT> {
+        let (gold, whole) = (self.gold, self.whole);
+        let hwnd = self.app.hwnd();
+        super::app::wait_for(what, super::app::secs(5), || {
+            let r = capture(hwnd).ok()?.colour_bbox(whole, gold, 12)?;
+            let (cx, cy) = Self::centre(r);
+            ((cx - x).abs() <= tol && (cy - y).abs() <= tol).then_some(r)
+        })
+    }
+
+    /// Waits until there is no gold anywhere in the client area.
+    pub fn marker_gone(&self, what: &str) -> super::app::Result<()> {
+        let (gold, whole) = (self.gold, self.whole);
+        let hwnd = self.app.hwnd();
+        super::app::wait_for(what, super::app::secs(5), || {
+            (capture(hwnd).ok()?.colour_bbox(whole, gold, 12).is_none()).then_some(())
+        })
+    }
+}
