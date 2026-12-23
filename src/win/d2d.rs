@@ -77,6 +77,19 @@ const STATUS_FONT_SIZE: f32 = 11.5;
 // the app layer free of D2D types.
 
 /// u8 RGBA, the app's currency, to f32 RGBA, D2D's.
+/// A full-width band of the window between two y edges, in DIPs. The
+/// header, the body, the status strip and its rule are all one of
+/// these; "as wide as the window" is `frame_width`, never an infinite
+/// edge ([PAIN] #52).
+fn band(frame_width: f32, top: f32, bottom: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: 0.0,
+        top,
+        right: frame_width,
+        bottom,
+    }
+}
+
 fn color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c.0 as f32 / 255.0,
@@ -379,24 +392,13 @@ impl D2dRenderer {
             // strip and its rule all drew NOTHING, and no test looked at
             // those strips for two releases. "As wide as the window" is
             // frame_width, which is what the rect means.
-            target.rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: frame_width,
-                    bottom: HEADER_HEIGHT,
-                },
-                &target.header,
-            );
-            target.rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: HEADER_HEIGHT,
-                    right: frame_width,
-                    bottom: frame_height - STATUS_HEIGHT,
-                },
-                &target.body,
-            );
+            target
+                .rt
+                .FillRectangle(&band(frame_width, 0.0, HEADER_HEIGHT), &target.header);
+            // The canvas: everything between the two strips. Defined
+            // once - it is the body's fill and, below, its clip.
+            let body = band(frame_width, HEADER_HEIGHT, frame_height - STATUS_HEIGHT);
+            target.rt.FillRectangle(&body, &target.body);
             target.rt.DrawTextLayout(
                 Vector2 {
                     x: MARGIN,
@@ -417,12 +419,6 @@ impl D2dRenderer {
             // - creating one HERE was a `?` inside the clip pair, and an
             // early return between Push and Pop leaves D2D's clip stack
             // unbalanced on top of skipping ValidateRect ([PAIN] #35).
-            let body = D2D_RECT_F {
-                left: 0.0,
-                top: HEADER_HEIGHT,
-                right: frame_width,
-                bottom: frame_height - STATUS_HEIGHT,
-            };
             target
                 .rt
                 .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -482,27 +478,15 @@ impl D2dRenderer {
             // left to right with a gap. A pane that would run past the
             // edge is simply not drawn - a status bar never wraps.
             let strip_top = frame_height - STATUS_HEIGHT;
-            target.rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: strip_top,
-                    right: frame_width,
-                    bottom: frame_height,
-                },
-                &target.header,
-            );
+            target
+                .rt
+                .FillRectangle(&band(frame_width, strip_top, frame_height), &target.header);
             // The rule: a one-DIP line in the header's text colour, faded
             // by drawing it with the ink brush at the theme's header_text
             // - the same edge the header has against the body.
-            target.rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: strip_top,
-                    right: frame_width,
-                    bottom: strip_top + 1.0,
-                },
-                &target.ink,
-            );
+            target
+                .rt
+                .FillRectangle(&band(frame_width, strip_top, strip_top + 1.0), &target.ink);
             let mut x = MARGIN;
             for (pane, (pane_w, pane_h)) in self.status_layouts.iter().zip(&pane_sizes) {
                 if x + pane_w > frame_width - MARGIN {
