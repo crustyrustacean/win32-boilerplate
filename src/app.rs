@@ -23,6 +23,7 @@
 // - [`title_text`], [`header_text`], [`status_text`]    the window title, the header strip, the status bar
 // - [`handle_settings_changed`]  the user changed a system setting
 // - [`Command`], [`MENUS`], [`command`]  the menu bar, as data, and its lookup
+// - [`FileFilter`], [`FILE_FILTERS`], [`DEFAULT_EXT`]  what the file dialog offers, as data
 // - [`Doc`], [`handle_command`]  a document, and what a menu command does to it
 // - [`handle_load`], [`handle_save_done`]  file I/O results, as pure rules
 // - [`Incident`], [`describe`], [`Notice`], [`Severity`]  errors: what went
@@ -185,6 +186,39 @@ pub const MENUS: &[Menu] = &[
 pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
     MENUS.iter().flat_map(|m| m.items.iter())
 }
+
+// ---------------------------------------------------------------------------
+// File filters
+//
+// "Which files does the dialog offer?" is a question about what the app
+// edits, so it is answered here, as data - the same shape as MENUS. An
+// app that edits something else changes these two constants and the
+// Open and Save boxes follow; the floor never names an extension.
+// ---------------------------------------------------------------------------
+
+/// One row of the file dialog's "Save as type" list: what the user
+/// reads (`label`) and what matches (`pattern`), a Win32 wildcard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFilter {
+    pub label: &'static str,
+    pub pattern: &'static str,
+}
+
+/// The starter is a text editor: text files, then everything.
+pub const FILE_FILTERS: &[FileFilter] = &[
+    FileFilter {
+        label: "Text files",
+        pattern: "*.txt",
+    },
+    FileFilter {
+        label: "All files",
+        pattern: "*.*",
+    },
+];
+
+/// What a bare name gets on Save ("notes" -> "notes.txt"), and what the
+/// dialog appends when the user omits it. No dot.
+pub const DEFAULT_EXT: &str = "txt";
 
 /// What the About box says. The version is read from `Cargo.toml` at
 /// compile time (`env!`), so it cannot drift from the real one.
@@ -1904,5 +1938,41 @@ c"
         assert_eq!(handle_char(&mut s, 'a'), Effects::none());
         assert_eq!(handle_char(&mut s, '\u{1F600}'), Effects::none());
         assert_eq!(s, AppState::default());
+    }
+
+    // --- file filters: the app's, as data -------------------------------
+
+    /// The starter is a text editor: it offers text files, then
+    /// everything, and a bare name on Save gets `.txt`. An app that
+    /// edits something else changes THESE, and the dialog follows.
+    #[test]
+    fn the_starter_filters_text_and_everything() {
+        assert_eq!(
+            FILE_FILTERS,
+            &[
+                FileFilter {
+                    label: "Text files",
+                    pattern: "*.txt",
+                },
+                FileFilter {
+                    label: "All files",
+                    pattern: "*.*",
+                },
+            ]
+        );
+        assert_eq!(DEFAULT_EXT, "txt");
+    }
+
+    /// The dialog builds its buffer by walking pairs; a filter with an
+    /// embedded NUL would end the string early and silently truncate
+    /// every filter after it. Caught here, where it is a unit test,
+    /// not at the dialog, where it is a mystery.
+    #[test]
+    fn no_filter_contains_a_nul() {
+        for f in FILE_FILTERS {
+            assert!(!f.label.contains('\0'), "{f:?}");
+            assert!(!f.pattern.contains('\0'), "{f:?}");
+        }
+        assert!(!DEFAULT_EXT.contains('\0'));
     }
 }
