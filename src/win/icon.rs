@@ -32,7 +32,7 @@
 // [PAIN] #48: WM_GETICON reports only WINDOW-level icons (set with
 // WM_SETICON) and returns 0 for a class icon - by design. A test that
 // wants to know whether the class has one reads GCLP_HICON /
-// GCLP_HICONSM (tools/smoke.ps1 does).
+// GCLP_HICONSM - which is what the e2e harness does.
 // ---------------------------------------------------------------------------
 
 use windows::Win32::Foundation::HMODULE;

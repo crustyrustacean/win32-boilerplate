@@ -2,15 +2,17 @@
 
 A **native Win32 app in Rust**, complete enough to build on: no framework,
 no wrapper crate, only the Microsoft [`windows`](https://crates.io/crates/windows)
-bindings over the real API. In about three thousand lines it has a menu bar,
+bindings over the real API. In about six thousand lines it has a menu bar,
 a document, Open and Save with an unsaved-changes prompt, an error system,
 a status bar, light/dark/High Contrast theming, per-monitor DPI, a launch
 path with single-instance handoff, and a worker bridge for network work.
+The body is a **canvas**: pointer, wheel and key input arrive in `app.rs`
+as plain data in DIPs, and a draggable marker shows the whole path.
 Pixels are **Direct2D**, text is **DirectWrite**, and nothing else.
 
 It is both a **starter** (copy it, rename the window class, start deleting)
 and a **tour**: every line that bit while writing it has a short comment,
-and every Win32 surprise has a number ([PAIN] #1-#45).
+and every Win32 surprise has a number ([PAIN] #1-#56).
 [CHANGELOG.md](CHANGELOG.md) has the release notes.
 
 ![The window: a header, the document, a status bar](docs/window.png)
@@ -507,15 +509,18 @@ drawn; a Cancel that discarded, because a match guard's `false` fell
 through to the next arm - [PAIN] #28). Both were only visible on the
 real window.
 
-So there is a second layer, `tests/e2e.rs` - twelve scenarios that drive
+So there is a second layer, `tests/e2e.rs` - fourteen scenarios that drive
 the actual window: launch it, post menu commands *by the id the app's own
 `MENUS` gives them*, find and answer dialogs, save files and read the
 bytes back, and assert what the user would see - the window *title* (the
 app publishes document / dirty / busy there, `app::title_text`), dialog
 boxes by title and by the buttons they actually carry, the menu read
 back row by row against `app::MENUS`, the palette and the chrome
-attribute on a theme flip, the status strip's colour, and the click
-marker's pixels. Every wait is for a condition; the only sleeps are the
+attribute on a theme flip, the status strip's colour, and the canvas -
+the marker placed under a press, dragged out of the client area and back,
+released, cleared by `Delete`; and the wheel's position arriving in
+client coordinates at a window that is not at the origin. Every wait is
+for a condition; the only sleeps are the
 ones whose claim is about time (idle CPU, and negatives that say why).
 `tests/support/` is the plumbing - one `App` per scenario, killed on
 drop - and `E2E_REPEAT=N` runs each scenario N times for a timing claim.
@@ -529,8 +534,9 @@ what the gate builds), so build that first. It needs an unlocked desktop
 - a locked one composites nothing, and every pixel check reads black -
 so it is `#[ignore]`d and not part of `cargo test`, which is exactly why
 it is a separate command and not an afterthought. Three scenarios depend
-on example.com (this app has no keyboard input, so a fetch is the only
-way to make a document dirty); the harness splits "never started" from
+on example.com (the marker is view state, not document state - no key or
+click dirties the document, so a fetch is the only way to reach "unsaved");
+the harness splits "never started" from
 "never finished" so a dead network reads as itself.
 
 ### The gate, and the hook that runs it
@@ -597,9 +603,11 @@ visit either.
 
 Two rules connect them:
 
-- **The app decides; the floor acts.** Handlers return an `Effect` (a
-  description: `Repaint`, `Nothing`). The airlock's `execute` is the only
-  place an effect becomes a Win32 call.
+- **The app decides; the floor acts.** Handlers return `Effects` - a list
+  of descriptions (`Repaint`, `Fetch`, `Capture`), in the order the app
+  wants them done, possibly empty. The airlock's `execute` is the only
+  place an effect becomes a Win32 call, and it is one call per effect:
+  a handler that does not say `Repaint` is not repainted.
 - **Owned data crosses every boundary.** Each `WndProc` arm copies what it
   needs out of the state (the paint arm builds a `Frame`) and ends the borrow
   before anything that could re-enter runs. No reference into the state is
@@ -614,8 +622,11 @@ Read in this order: `bin/main.rs`, `app.rs`, `win/mod.rs`, `win/airlock.rs`,
 | Adding | Goes in |
 |---|---|
 | State, or a rule about behaviour | `app.rs`, with a test |
-| A response to a window message | an arm in `airlock.rs`'s `dispatch` |
-| Something drawn | a field on `Frame` in `paint.rs`, drawn in `d2d.rs`'s `draw` |
+| A response to a window message | an arm in `airlock.rs`'s `dispatch`, the body in an `on_*` helper beside the others; the helper decodes the message and calls a pure handler in `app.rs`, never the reverse |
+| Something drawn | a field on `Frame` in `d2d.rs` (copied out of the state in `Frame::new`), drawn in `draw` - inside the body's clip pair if it is canvas content, outside if it is chrome |
+| Pointer, wheel or key input | a `PointerEvent` / `KeyEvent` in `app.rs` and an arm in `handle_pointer` / `handle_key` (no wildcard: a new input is a compile error until it is placed). The floor's half is `on_pointer` / `on_wheel` / `on_key` in `airlock.rs`, which only decode - coordinates to `Point` in DIPs, a VK to a `Key` - and a `key` in the e2e harness that proves it on the window |
+| A drag | `Capture(true)` in the press's `Effects`, `Capture(false)` on release, `Escape` and `CaptureLost` - the app asks, the floor's `SetCapture` / `ReleaseCapture` obey. The capture claim cannot be made by a posted message (`PostMessage` bypasses capture); it is a unit test plus a try-by-hand |
+| A file dialog's filters | one `FileFilter` in `app.rs`'s `FILE_FILTERS`; `dialog.rs`'s `encode_filters` turns the list into the double-NUL the API wants. Never a string literal in `win/` |
 | Text you must query (caret, selection, scroll) | a query on the retained `IDWriteTextLayout` in `d2d.rs` |
 | A color | `app.rs` palettes and `theme_for`; never a literal in `d2d.rs` |
 | A menu item | one line in `app.rs`'s `MENUS`, one arm in `handle_command`; the floor builds the rest |
@@ -692,6 +703,10 @@ Each `[PAIN]` marker in the source sits at the line it describes.
 | 50 | `embed-resource` resolves `.rc` paths **relative to the `.rc` file's directory**, not the crate root, so `"assets/icon.ico"` from a `res/app.rc` is `res/assets/icon.ico` - and `rc.exe` fails with `Cannot open filename` that names neither directory | `res/app.rc`, `build.rs` (notepad) | **fixed**: `"../assets/icon.ico"`, and the `.rc`'s comment says which directory is meant |
 | 51 | `Process.MainWindowHandle` is non-zero the moment `CreateWindowExW` returns - **before** the first `WM_SIZE` and the first paint. A harness that returns from "wait for the window" on that, then sleeps a fixed 700 ms and captures, is racing the window's own sizing: the crop came back 782x453 one second and 982x553 the next, and a pixel check at "client height - 8" read paper where the status strip would be. Passed 1 run in 3 on one OS build, 3 in 3 the day before - the sleep was enough yesterday and a race today | `tools/smoke.ps1`, when it was the harness | **fixed**: `Wait-Ready` polled `GetClientRect` until it was non-empty and unchanged across two reads, and `Start-App` returned only then. Red-first: with the call stubbed out, the original failure reproduces (1 in 3); with it, 3 in 3 green, both repos. Found by the gate, on a refactor that changed nothing the harness could see. The Rust harness keeps the second half as `App::wait_ready` (`tests/support/app.rs`) - and measured, honestly, that this harness never runs the race: its first wait requires a visible, TITLED window, which is already past the first `WM_SIZE` |
 | 52 | A Direct2D `FillRectangle` whose right edge is `f32::MAX` is **culled whole** on some drivers - not clipped to the window, drawn NOTHING. Five rects here used it for "as wide as the window": the header strip, the body, the document background, the status strip and its rule. The window rendered paper, text and the click marker, and nothing else - and no test looked at those strips for two releases (`smoke.ps1` checked paper and marker; the capture self-test, the same). The e2e `status_bar` scenario found it on its first run: zero chrome-coloured pixels in any row, confirmed by the screen capture as well as `PrintWindow`. The fix is what the rect MEANT: `right: frame_width` | `win/d2d.rs` (one comment, five rects) | **fixed**: all five rects end at `frame_width`. Red-first by the hypothesis test itself: one rect changed, the header rendered (`982/982` chrome pixels per row) while the other four stayed invisible; all five changed, 11/11 scenarios green |
+| 53 | `PrintWindow` lives in `windows::Win32::Storage::Xps` in the `windows` crate. A user32 call *about windows*, filed by the SDK's header grouping (`printwindow.h` ships with XPS) rather than by what it does - and the feature flag is `Win32_Storage_Xps`, so a harness that only asks for `UI` never finds it | `Cargo.toml`, `tests/support/win.rs` (the harness port) | **documented at the use**: the import says why it is where it is, so the next reader does not go looking under `UI::WindowsAndMessaging` |
+| 54 | The file-name Edit of an open file dialog has id `0x480` ("edt1") per the docs, and that is what the old-style dialog uses - but the Explorer-style dialog Windows has shown since 7 gives it `0x3E9` (1001), the ComboBox's inner Edit. A harness that sets the file name by the documented id silently types into nothing, and the "Save" presses OK on an empty name | `tests/support/win.rs` (the harness port) | **fixed by enumeration**: `file_name_edit` walks the dialog's children for the Edit (`id=0x03e9 class=Edit, first in the walk`); `dump_children` is kept as the debugging aid that found it, for the day another id is wrong |
+| 55 | `WM_MOUSEWHEEL`'s LPARAM is the pointer's **screen** position - every other mouse message's is client. The delta is the signed `i16` in WPARAM's high word, not the low. A handler that treats it like `WM_MOUSEMOVE` scrolls as if the pointer were somewhere else entirely, and on a window at the origin it is *correct by accident*, so the bug ships and is found on the first multi-monitor move | `win/airlock.rs` (`on_wheel`) | **fixed**: `ScreenToClient` before `px_to_dip`, at the line. Owned by the e2e `wheel_position_is_client` scenario, which posts a wheel at a window **not** at the origin (precondition asserted) and reads where the marker landed; the M2 harness had no wheel scenario at all, and removing the call left 12/12 green |
+| 56 | Direct2D **centres a stroke on the rectangle's edge**: half inside, half outside. A `DrawRectangle` on the same rect as the fill it outlines eats 0.75 DIP of fill on every side - the capture self-test read the marker 2 px small at 125% - and a stroke inset by the full width inside eats the whole width. The stroke is also drawn with its own width, so "1.5 DIP outline, inside" needs a rect grown by half the stroke, not moved | `win/d2d.rs` (the marker) | **fixed**: the outline's rect is the fill grown by the stroke's full width, so its inner edge lands on the fill's edge and the gold never shrinks. Seen at 400% on a saved capture: gold square, ink rim, nothing else |
 
 `wparam` and `lparam` deserve a note of their own. They are two integers
 whose layout differs per message: mouse coordinates are *signed* 16-bit
@@ -739,7 +754,10 @@ to the app), and what the **starter itself** is missing.
 The document is read-only on screen. A caret, selection, keyboard input,
 scrolling, undo, clipboard, the Edit menu, IME - every one of them exists
 to move a cursor through text, and a boilerplate that is not an editor
-has no use for any of it. The hook is in place: the retained
+has no use for any of it. The keystroke path is already there (`WM_CHAR`
+is decoded, surrogate pairs included, and arrives as a `char` in
+`handle_char`, which does nothing with it yet); what is not here is what
+an editor does with it. The hook is in place: the retained
 `IDWriteTextLayout` (`win/d2d.rs`) answers the three questions an editor
 asks (`HitTestPoint`, `HitTestTextPosition`, `HitTestTextRange`, `GetMetrics`).
 [`rusty-notepad`](https://github.com/crustyrustacean/rusty-notepad) is the

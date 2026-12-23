@@ -106,13 +106,14 @@ fn harness_capture_is_the_client_area() {
             mx == cx && my == cy,
             "marker centre ({mx}, {my}), click ({cx}, {cy}) (scale {scale})"
         );
-        // `MARKER_RADIUS` is 12 DIPs (d2d.rs, private): spelled here,
-        // with the one place it mirrors named. The marker is 2r square.
-        const MARKER_SIDE_DIP: f32 = 24.0;
+        // The marker is `2 * MARKER_RADIUS` square, read from the app -
+        // the same constant the renderer draws from and the hit test
+        // reads, so this cannot drift from either.
+        let marker_side_dip = 2.0 * app::MARKER_RADIUS;
         let side = bbox.right - bbox.left;
         check!(
             "the marker is 2 * MARKER_RADIUS square",
-            side == bbox.bottom - bbox.top && (side as f32 - MARKER_SIDE_DIP * scale).abs() <= 1.0,
+            side == bbox.bottom - bbox.top && (side as f32 - marker_side_dip * scale).abs() <= 1.0,
             "{}x{} at scale {scale}",
             side,
             bbox.bottom - bbox.top

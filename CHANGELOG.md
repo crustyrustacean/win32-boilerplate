@@ -5,6 +5,62 @@ Notable changes to win32-boilerplate. The format follows
 the tag on GitHub. The full story of each change is in the commit it
 names, and every Win32 surprise has a number in the README's [PAIN] table.
 
+## [Unreleased]
+
+The canvas floor: the body of the window is now a 2D surface with a
+real input path, and every step was proven on the window. Four
+`[PAIN]`s on the way (#53-#56, the README's table). Not released - the
+call is a person's.
+
+### Added
+
+- **Pointer positions are DIPs at the airlock** (`c48aa71`). `app::Point`
+  is the app's coordinate space; `px_to_dip` in `airlock.rs` is the one
+  place a pixel becomes one. `Frame::last_click` is in DIPs and the
+  renderer rescales nothing. Proven at 125%: a press at DIP (200,150)
+  reads back as a 30 px square centred on exactly (250,187).
+- **An `Effects` collection** (`f9490fd`). A handler answers with a list
+  of descriptions - `Repaint`, `Fetch`, `Capture(bool)` - not one;
+  `Effect::Nothing` is gone, and so is a hidden `InvalidateRect` the floor
+  used to do on every fetch. One `InvalidateRect`, under `Repaint`,
+  because the app asked.
+- **The input floor** (`0728a89`, `2a24fe2`). `PointerEvent` (down, up,
+  move, double-click, wheel, capture-lost), `Key`, `Modifiers`,
+  `KeyEvent` as data in `app.rs`; `handle_pointer` / `handle_key` /
+  `handle_char` with exhaustive matches and no wildcard. The floor's
+  half: pure decoders in `airlock.rs` (signed LPARAM words, the wheel's
+  `i16` delta, VK to `Key`, `WM_CHAR` with surrogate pairing) and the
+  `on_*` helpers that call them. `CS_DBLCLKS` on the class.
+- **Data-driven file filters** (`5497ba8`). `FILE_FILTERS` and
+  `DEFAULT_EXT` live in `app.rs` beside `MENUS`; `dialog.rs`'s
+  `encode_filters` builds the double-NUL list, and a NUL in a label is
+  a compile-time-reachable `Incident`, never a truncated dialog.
+- **The canvas floor** (`d6faf8c`). The marker is placed by a press,
+  dragged (with capture), moved by the wheel, cleared by `Delete` /
+  `Backspace`, a drag cancelled by `Escape`. `MARKER_RADIUS` is the one
+  definition, read by the renderer, the hit test and the harness. The
+  body is one clip pair - a drag into the header no longer paints over
+  chrome. Two e2e scenarios: `canvas_drag_and_clear` and
+  `wheel_position_is_client`, the latter owning [PAIN] #55.
+
+### Fixed
+
+- **The marker's outline ate the fill** ([PAIN] #56, `d6faf8c`). D2D
+  centres a stroke on the rect's edge; the outline is now drawn outside
+  the fill, on a rect grown by the stroke width.
+- **A harness flake, 1 in 3 under load** (`d6faf8c`). `bbox_of_marker`
+  waited for *any* gold, which the marker's previous position satisfied;
+  `marker_at` waits for the centre to be where the pointer is, which is
+  the claim. 5/5 full runs after.
+
+### Known gaps, in writing
+
+- **Capture cannot be proven by a posted message.** `PostMessage`
+  bypasses it, so the out-and-back drag passes with `Capture(true)`
+  removed; the unit test owns the claim and the real pointer is a
+  try-by-hand.
+- **`CaptureLost` mid-drag, a real surrogate pair, a real double-click**:
+  decoded and wired, owned by unit tests, not seen on the window.
 ## [1.2.1] - 2026-12-22
 
 Internal maintainability pass on the airlock's message router, driven by

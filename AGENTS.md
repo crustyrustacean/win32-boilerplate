@@ -59,7 +59,7 @@ comment" is how a stale comment ships.
   before each commit.
 - **Prove the green, too.** Sabotage the implementation - route the
   command to the wrong handler, skip the `InvalidateRect`, return
-  `Nothing` where the effect belongs - and confirm the test that owns
+  `Effects::none()` where the effect belongs - and confirm the test that owns
   that claim fails by name. A test that passes under sabotage is
   measuring nothing. Put the sabotages you ran in the commit message.
 - **The conventions are lints.** `undocumented_unsafe_blocks` and
@@ -169,7 +169,7 @@ scenarios, release size in KiB.
 | `src/app.rs` | The OS-blind state machine. `#![forbid(unsafe_code)]`. Pure functions: state in, `Effect` out. The menu is data here (`MENUS`); so are the words (`describe`). |
 | `src/win/` | The floor. The only tree that names `windows::Win32`. `airlock.rs` is the WndProc seam and `execute` is where an `Effect` becomes a call; `d2d.rs` is the two-lifetime renderer; `bridge.rs` takes slow work off the UI thread. |
 | `tests/smoke.rs` | **The network test** - `#[ignore]`d, hand-run. NOT the window harness, despite the name. |
-| `tests/e2e.rs`, `tests/support/` | **The window harness** - twelve `#[ignore]`d scenarios that drive `target/release`: title, dialogs, single instance, idle, the menu read back, the theme flip, the strips' pixels. `support/` is one `App` per scenario, killed on drop. Run: `cargo test --test e2e -- --ignored --nocapture`. |
+| `tests/e2e.rs`, `tests/support/` | **The window harness** - fourteen `#[ignore]`d scenarios that drive `target/release`: title, dialogs, single instance, idle, the menu read back, the theme flip, the strips' pixels, the canvas (drag, wheel). `support/` is one `App` per scenario, killed on drop. Run: `cargo test --test e2e -- --ignored --nocapture`. |
 | `tools/gate.ps1`, `.githooks/pre-push` | Sound, defined. One script, run by hand and by the hook. |
 | `tools/icopack/`, `tools/render-icon.sh` | The icon pipeline: a placeholder `.ico`, rebuilt from `res/`. |
 | `build.rs` | Stamps the icon and VERSIONINFO into the exe. |

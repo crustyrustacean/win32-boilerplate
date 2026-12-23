@@ -1034,8 +1034,6 @@ pub fn handle_char(_s: &mut AppState, _ch: char) -> Effects {
     Effects::none()
 }
 
-/// The text in the header strip: the document's name, a `*` when it has
-/// unsaved changes, and the click count. A pure function of the state: the
 /// The window title: the document, whether it is dirty, and whether work
 /// is in flight - the convention every Windows app follows, and what the
 /// taskbar and Alt+Tab show. Pure, so it is testable; the floor sets it
@@ -1047,6 +1045,9 @@ pub fn title_text(s: &AppState) -> String {
 }
 
 /// The header strip: the app's name and the click count.
+/// The text in the header strip: the app's name and the click count. A
+/// pure function of the state - the document's name and its dirty mark
+/// are the title's job ([`title_text`]), not the header's.
 pub fn header_text(s: &AppState) -> String {
     format!("{} \u{2014} clicks: {}", APP_NAME, s.clicks)
 }

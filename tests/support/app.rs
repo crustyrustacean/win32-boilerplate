@@ -537,4 +537,67 @@ mod tests {
             exe.display()
         );
     }
+
+    /// Every `[PAIN] #n` cited in the tree has a row in the README's
+    /// table. The rule was prose ("every [PAIN] cited must be in the
+    /// table") and two shipped without one (#53, #54), so it is a test.
+    /// Reads the files as the repo holds them, not as the binary baked
+    /// them; `CARGO_MANIFEST_DIR` is the root.
+    #[test]
+    fn every_pain_cited_is_in_the_readme_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let readme = std::fs::read_to_string(root.join("README.md"))
+            .unwrap_or_else(|e| panic!("README.md unreadable: {e}"));
+        let mut cited = std::collections::BTreeSet::new();
+        for dir in ["src", "tests", "tools"] {
+            let mut stack = vec![root.join(dir)];
+            while let Some(d) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        collect_pains(
+                            &std::fs::read_to_string(&path).unwrap_or_default(),
+                            &mut cited,
+                        );
+                    }
+                }
+            }
+        }
+        for file in ["Cargo.toml", "build.rs", "AGENTS.md"] {
+            collect_pains(
+                &std::fs::read_to_string(root.join(file)).unwrap_or_default(),
+                &mut cited,
+            );
+        }
+        assert!(
+            !cited.is_empty(),
+            "no [PAIN] found anywhere - the lint is reading the wrong tree"
+        );
+        let missing: Vec<_> = cited
+            .iter()
+            .filter(|n| !readme.contains(&format!("\n| {n} |")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "[PAIN] cited in the tree but with no row in README.md: {missing:?}"
+        );
+    }
+
+    /// `[PAIN] #n` and `[PAIN] #n-m` (a range) - the number(s) each cites.
+    fn collect_pains(text: &str, into: &mut std::collections::BTreeSet<u32>) {
+        let mut rest = text;
+        while let Some(i) = rest.find("[PAIN] #") {
+            let tail = &rest[i + "[PAIN] #".len()..];
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse() {
+                into.insert(n);
+            }
+            rest = tail;
+        }
+    }
 }
