@@ -316,8 +316,7 @@ fn on_paint(hwnd: HWND) -> windows::core::Result<LRESULT> {
 fn on_size(hwnd: HWND, lparam: LPARAM) -> windows::core::Result<LRESULT> {
     let width = (lparam.0 & 0xFFFF) as u32;
     let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-    let effect = bundle(hwnd).with(|s| app::handle_resize(s, width, height));
-    act(hwnd, effect.unwrap_or_else(Effects::none));
+    decide(hwnd, |s| app::handle_resize(s, width, height));
     // The render target resizes in pixels; the app reasons in DIPs.
     if let Some(px) = nonzero(D2D_SIZE_U { width, height }) {
         bundle(hwnd)
@@ -430,10 +429,7 @@ fn on_pointer(hwnd: HWND, msg: u32, lparam: LPARAM) {
     // Pixels -> DIPs at the door. The DPI is copied out of the renderer
     // through the checked door before the app is asked anything, so no
     // borrow is alive across the two `with` calls.
-    let dpi = bundle(hwnd)
-        .with_bundle(|b| b.renderer.dpi(hwnd))
-        .unwrap_or((96.0, 96.0));
-    let pos = px_to_dip(x, y, dpi);
+    let pos = px_to_dip(x, y, dpi_at(hwnd));
     let event = match button_message(msg) {
         Some((Press::Down, button)) => PointerEvent::Down {
             pos,
@@ -455,8 +451,7 @@ fn on_pointer(hwnd: HWND, msg: u32, lparam: LPARAM) {
             _ => return, // not a mouse message; nothing to say
         },
     };
-    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, event));
-    act(hwnd, effects.unwrap_or_else(Effects::none));
+    decide(hwnd, |s| app::handle_pointer(s, event));
 }
 /// `WM_MOUSEWHEEL`: the delta from WPARAM, the position from LPARAM -
 /// and the position is in SCREEN coordinates, unlike every other mouse
@@ -470,22 +465,17 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     // SAFETY: hwnd is the window this message was delivered to, so it is
     // valid for this call; `screen` is a live, writable POINT.
     let _ = unsafe { ScreenToClient(hwnd, &mut screen) };
-    let dpi = bundle(hwnd)
-        .with_bundle(|b| b.renderer.dpi(hwnd))
-        .unwrap_or((96.0, 96.0));
     let event = PointerEvent::Wheel {
-        pos: px_to_dip(screen.x, screen.y, dpi),
+        pos: px_to_dip(screen.x, screen.y, dpi_at(hwnd)),
         delta: wheel_delta(wparam.0),
         modifiers: modifiers_now(),
     };
-    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, event));
-    act(hwnd, effects.unwrap_or_else(Effects::none));
+    decide(hwnd, |s| app::handle_pointer(s, event));
 }
 /// `WM_CAPTURECHANGED`: the window lost mouse capture without an Up.
 /// The app decides what that means (a drag in progress should end).
 fn on_capture_lost(hwnd: HWND) {
-    let effects = bundle(hwnd).with(|s| app::handle_pointer(s, PointerEvent::CaptureLost));
-    act(hwnd, effects.unwrap_or_else(Effects::none));
+    decide(hwnd, |s| app::handle_pointer(s, PointerEvent::CaptureLost));
 }
 
 /// Which modifier keys are down right now, read from the keyboard state
@@ -511,13 +501,15 @@ fn on_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         modifiers: modifiers_now(),
         repeat: is_repeat(lparam.0),
     };
-    let effects = bundle(hwnd).with(|s| app::handle_key(s, event));
-    act(hwnd, effects.unwrap_or_else(Effects::none));
+    decide(hwnd, |s| app::handle_key(s, event));
 }
 
 /// `WM_CHAR`: one UTF-16 unit at a time, decoded - control characters
 /// are not text, and a surrogate pair spans two messages.
 fn on_char(hwnd: HWND, wparam: WPARAM) {
+    // Not `decide`: the pending half of a surrogate pair is the
+    // floor's own state, so this is the one arm that needs the whole
+    // bundle, not just the app's half of it.
     let effects = bundle(hwnd).with_bundle(|b| {
         // Disjoint fields of the one bundle: the floor's pending half,
         // and the app's state.
@@ -595,10 +587,7 @@ fn on_command(
         // ask the app, act on the effect. Only the commands whose
         // whole meaning IS platform work are intercepted by name
         // above, so a new pure command needs no floor edit at all.
-        Some(command) => {
-            let effect = bundle(hwnd).with(|s| app::handle_command(s, command));
-            act(hwnd, effect.unwrap_or_else(Effects::none));
-        }
+        Some(command) => decide(hwnd, |s| app::handle_command(s, command)),
         None => {
             // Not ours: an id from some other source.
             // SAFETY: plain Win32 call.
@@ -935,6 +924,27 @@ fn px_to_dip(x: i32, y: i32, dpi: (f32, f32)) -> Point {
 fn act(hwnd: HWND, effects: Effects) {
     execute(hwnd, effects);
     refresh_title(hwnd);
+}
+
+/// Asks the app to decide, then acts: the whole body of the message
+/// arms whose only job is to hand the app something and do what it
+/// says. The state is borrowed for the decision and released before
+/// `act` runs (the reentrancy rule). A window with no bundle yet
+/// (between `CreateWindowExW` and its first message) is simply not
+/// asked, so it is not acted on either.
+fn decide(hwnd: HWND, ask: impl FnOnce(&mut AppState) -> Effects) {
+    if let Some(effects) = bundle(hwnd).with(ask) {
+        act(hwnd, effects);
+    }
+}
+
+/// The renderer's DPI, copied out through the bundle: what turns a
+/// client pixel into a `Point` in DIPs. No bundle yet means the
+/// system default, which is what the first `WM_SIZE` is sized in.
+fn dpi_at(hwnd: HWND) -> (f32, f32) {
+    bundle(hwnd)
+        .with_bundle(|b| b.renderer.dpi(hwnd))
+        .unwrap_or((96.0, 96.0))
 }
 
 /// The window title is a pure function of the state (`app::title_text`);
